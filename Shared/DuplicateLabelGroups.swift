@@ -12,7 +12,7 @@ import Foundation
 /// `LabelLists/duplicate-labels.json`. With `IgnoreDuplicateLabels` on, each group keeps
 /// one label (its preferred label, or the members listed in `RequiredLabels`) and the
 /// other members are ignored. Downloading and caching the list lives in patcher.
-enum DuplicateLabels {
+nonisolated enum DuplicateLabels {
 
     struct Group: Equatable {
         let id:        String

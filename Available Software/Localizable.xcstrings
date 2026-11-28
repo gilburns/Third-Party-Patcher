@@ -148,6 +148,7 @@
       "comment" : "Alert button: relaunch the app later instead of now."
     },
     "Links" : {},
+    "Loading Software…" : {},
     "Location" : {},
     "Managed Labels" : {
       "comment" : "About panel row: the IT team's own label scripts."

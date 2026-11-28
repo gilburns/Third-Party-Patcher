@@ -319,7 +319,7 @@ struct CatalogView: View {
                 VStack(spacing: 0) {
                     Divider()
                     if catalog.items.isEmpty && isInCatalogMode {
-                        emptyState
+                        if catalog.isLoading { loadingState } else { emptyState }
                     } else {
                         mainContent
                     }
@@ -341,8 +341,8 @@ struct CatalogView: View {
         // column, the sidebar material shows through above the sidebar.
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .frame(minWidth: 850, minHeight: 680)
-        .onAppear {
-            catalog.loadItems(preferences: vm.preferences)
+        .task {
+            await catalog.loadItems(preferences: vm.preferences).value
             if catalog.items.isEmpty {
                 filterMode = .managedSoftware
             }
@@ -353,10 +353,12 @@ struct CatalogView: View {
         .onChange(of: filterMode) { _, _ in selectedItem = nil }
         .onChange(of: vm.activeLabel) { oldLabel, newLabel in
             if oldLabel != nil && newLabel == nil {
-                catalog.loadItems(preferences: vm.preferences)
-                if let selected = selectedItem,
-                   let refreshed = catalog.items.first(where: { $0.id == selected.id }) {
-                    selectedItem = refreshed
+                Task {
+                    await catalog.loadItems(preferences: vm.preferences).value
+                    if let selected = selectedItem,
+                       let refreshed = catalog.items.first(where: { $0.id == selected.id }) {
+                        selectedItem = refreshed
+                    }
                 }
             }
         }
@@ -596,6 +598,18 @@ struct CatalogView: View {
     }
 
     // MARK: - Empty / no-results states
+
+    private var loadingState: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .controlSize(.large)
+            Text("Loading Software…")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(40)
+    }
 
     private var emptyState: some View {
         VStack(spacing: 12) {
