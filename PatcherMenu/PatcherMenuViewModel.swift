@@ -220,6 +220,42 @@ final class PatcherMenuViewModel: ObservableObject {
         }
     }
 
+    /// True while the menu is reloading or the scheduler is running any phase, including
+    /// ones with no Last Activity row (metadata sync, light scan, self-service installs).
+    /// Drives the header spinner.
+    var isBusy: Bool { isLoading || activePhase != nil }
+
+    /// What a fresh install is doing before its first scan lands.
+    enum FirstRunStatus: Equatable {
+        /// Downloading the Installomator-Metadata catalog (can take minutes).
+        case downloadingAppInfo
+        /// Running the first discovery scan (also downloads the Installomator labels).
+        case scanning
+        /// Nothing running yet; the first scheduler cycle hasn't started the work.
+        case waiting
+    }
+
+    /// Non-nil until the first scan has run, so a fresh install doesn't claim
+    /// "All apps up to date" while it is still downloading and scanning. Returns nil
+    /// while idle during the initial deployment delay — that has its own line.
+    ///
+    /// Only a recorded `lastScanDate` ends first-run mode while work is running: the
+    /// scan writes Discovered plists as it goes, so `hasDiscoveredApps` turns true
+    /// partway through the first scan.
+    var firstRunStatus: FirstRunStatus? {
+        guard schedulerState?.lastScanDate == nil else { return nil }
+        switch activePhase {
+        case "metadata":           return .downloadingAppInfo
+        case "scan", "lightScan":  return .scanning
+        case nil:
+            // Discovered apps with no recorded scan: the first scan finished but the
+            // scheduler hasn't saved its state yet (it saves at the end of the cycle).
+            guard !hasDiscoveredApps, initialDelayText == nil else { return nil }
+            return .waiting
+        default:                   return nil
+        }
+    }
+
     private var schedule: PatchSchedule { PatchSchedule(prefs: preferences) }
 
     /// Reference date from which deadlines are measured.
@@ -370,10 +406,20 @@ final class PatcherMenuViewModel: ObservableObject {
 
     // MARK: - Config directory watcher
 
+    /// Watches the Config folder for active_phase.json changes. On a fresh install the
+    /// menu can launch before the scheduler has created that folder, so keep retrying
+    /// until it exists — otherwise the menu never sees the first-run work.
     private func startConfigDirWatch() {
+        guard configDirWatcher == nil else { return }
         let path = AppConstants.patcherConfigFolderURL.path
         let fd = open(path, O_EVTONLY)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                self?.startConfigDirWatch()
+            }
+            return
+        }
         configDirFD = fd
 
         let source = DispatchSource.makeFileSystemObjectSource(
@@ -400,11 +446,29 @@ final class PatcherMenuViewModel: ObservableObject {
             let wasActive = activePhase != nil
             activePhase = nil
             activeLabel = nil
-            if wasActive { refresh() }
+            if wasActive || schedulerStateChanged() { refresh() }
             return
         }
+        // Reload when a phase changes too, not only when one ends: back-to-back phases
+        // (metadata → scan) can coalesce into one directory event that never sees the
+        // file absent, and the menu should pick up whatever the previous phase wrote.
+        if phase != activePhase { refresh() }
         activePhase = phase
         activeLabel = dict["label"] as? String
+    }
+
+    private var lastSchedulerStateModDate: Date?
+
+    /// True when scheduler_state.json has been rewritten since the last check. The
+    /// scheduler saves it once at the end of its cycle, after the last phase has
+    /// already cleared active_phase.json, so without this the menu wouldn't see a
+    /// newly recorded scan (and drop the first-run notice) until the 60 s refresh.
+    private func schedulerStateChanged() -> Bool {
+        let url = AppConstants.patcherConfigFolderURL.appendingPathComponent("scheduler_state.json")
+        let modDate = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        guard modDate != lastSchedulerStateModDate else { return false }
+        lastSchedulerStateModDate = modDate
+        return true
     }
 
     // MARK: - XPC

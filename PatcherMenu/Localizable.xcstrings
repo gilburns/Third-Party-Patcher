@@ -1,6 +1,29 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%lld updates found" : {
+      "comment" : "Pending Updates: updates were detected but not downloaded yet. %lld = number of updates.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld update found"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld updates found"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Actions" : {
       "comment" : "Section header in the menu bar popover."
     },
@@ -123,6 +146,32 @@
     },
     "Download and verify any available updates" : {},
     "Download new Updates" : {},
+    "Downloading %lld updates…" : {
+      "comment" : "Pending Updates: detected updates are downloading now. %lld = number of updates.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Downloading %lld update…"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Downloading %lld updates…"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Downloading information about supported apps. This can take a few minutes." : {
+      "comment" : "Menu notice detail on a new install: the catalog of supported apps is downloading before the first scan."
+    },
     "Downloads and installs paused" : {
       "comment" : "Menu notice title: updates are neither downloaded nor installed for now — the Mac is on battery, its battery is low, or it is on a metered network such as a personal hotspot."
     },
@@ -135,6 +184,9 @@
     "Full Discovery Scan" : {},
     "Get Help" : {
       "comment" : "Title of the support contact popover."
+    },
+    "Getting ready" : {
+      "comment" : "Menu notice title on a new install, before the first update check has started."
     },
     "Hard deadline: %@ (in %@)" : {
       "comment" : "First %@ = a short date such as “Dec 3”; second = days left, such as “5d”."
@@ -149,6 +201,9 @@
       "comment" : "Menu notice title: downloaded updates are not installed for now — the Mac is on battery, its battery is low, or it is on a metered network such as a personal hotspot."
     },
     "Last Activity" : {},
+    "Looking for installed apps and checking for updates. This can take a few minutes." : {
+      "comment" : "Menu notice detail on a new install: the first full scan of installed apps is running."
+    },
     "Never" : {
       "comment" : "Last Activity: this phase has never run."
     },
@@ -188,11 +243,20 @@
     "Scan" : {
       "comment" : "Last Activity row: the phase that discovers installed apps."
     },
+    "Setting up for the first time" : {
+      "comment" : "Menu notice title on a new install while the first update check is being prepared or run."
+    },
     "Stage" : {
       "comment" : "Last Activity row: the phase that downloads and verifies updates ahead of installing."
     },
     "The battery is low (%@). Connect to power to continue." : {
       "comment" : "Menu notice detail. %@ = the battery charge, already formatted as a percentage such as “14%”."
+    },
+    "The first check for installed apps and updates will start shortly." : {
+      "comment" : "Menu notice detail on a new install: the first scan has not started yet."
+    },
+    "They will download automatically, then be ready to install." : {
+      "comment" : "Pending Updates: shown under “N updates found” when updates were detected but not downloaded yet."
     },
     "This Mac is on a personal hotspot or cellular connection. Updates will continue on a regular network." : {
       "comment" : "Menu notice detail: updates wait to save mobile data while the Mac is connected through a phone's hotspot."
