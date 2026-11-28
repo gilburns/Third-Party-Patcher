@@ -191,13 +191,84 @@ currentUser=$(scutil <<< "show State:/Users/ConsoleUser" | awk '/Name :/ { print
 # Labels rarely set their own curl timeouts, so default to a 10s connect /
 # 30s total limit. curl uses the last value given, so a label that passes its
 # own --connect-timeout or --max-time still wins.
+#
+# GitHub API rate limiting: when an api.github.com response says the limit is
+# used up (HTTP 403/429 with x-ratelimit-remaining 0, or a retry-after), the
+# reset time is recorded in $PATCHER_GITHUB_RATELIMIT_FILE as
+# "<epoch> <token|anon>". Until then, api.github.com calls fail at once with
+# exit 22 (what curl -f gives for an HTTP error) instead of spending a request,
+# so downloadURLFromGit goes straight to its github.com release-page fallback,
+# which the API limit doesn't cover. A recorded limit only applies to the same
+# kind of caller: adding or dropping a token starts a different allowance.
+# Every throttled or skipped call touches $PATCHER_GITHUB_THROTTLED_FILE so
+# patcher knows this label's result may be incomplete and can retry it later.
+gitHubAuthMode() {
+    if [[ -n "${GH_TOKEN:-}" ]]; then echo token; else echo anon; fi
+}
+
+gitHubThrottled() {
+    local file="${PATCHER_GITHUB_RATELIMIT_FILE:-}"
+    [[ -n "$file" && -f "$file" ]] || return 1
+    local reset mode
+    read -r reset mode < "$file" 2>/dev/null || return 1
+    [[ "$reset" == <-> && "$mode" == "$(gitHubAuthMode)" ]] || return 1
+    (( reset > $(date +%s) ))
+}
+
+noteGitHubThrottled() {
+    [[ -n "${PATCHER_GITHUB_THROTTLED_FILE:-}" ]] && : >> "$PATCHER_GITHUB_THROTTLED_FILE"
+    return 0
+}
+
+recordGitHubRateLimit() { # $1 file holding the response headers (curl -D)
+    [[ -s "$1" ]] || return 0
+    local http_status remaining reset retry
+    # Only the last header block counts when curl followed a redirect.
+    read -r http_status remaining reset retry <<< "$(awk '
+        { gsub(/\\r/, "") }
+        tolower($1) ~ /^http/ { st = $2; rem = "-"; rst = "-"; ra = "-" }
+        tolower($1) == "x-ratelimit-remaining:" { rem = $2 }
+        tolower($1) == "x-ratelimit-reset:" { rst = $2 }
+        tolower($1) == "retry-after:" { ra = $2 }
+        END { printf "%s %s %s %s\\n", (st == "" ? "-" : st), rem, rst, ra }
+    ' "$1")"
+    [[ "$http_status" == 403 || "$http_status" == 429 ]] || return 0
+    local until
+    if [[ "$retry" == <-> ]]; then
+        until=$(( $(date +%s) + retry ))
+    elif [[ "$remaining" == 0 && "$reset" == <-> ]]; then
+        until=$reset
+    else
+        return 0    # a 403 for some other reason (permissions, blocked repo)
+    fi
+    echo "$until $(gitHubAuthMode)" > "$PATCHER_GITHUB_RATELIMIT_FILE"
+    noteGitHubThrottled
+}
+
 curl() {
     local -a defaults=(--connect-timeout 10 --max-time 30)
-    if [[ -n "${GH_TOKEN:-}" && "$*" == *api.github.com* ]]; then
-        command curl "${defaults[@]}" -H "Authorization: Bearer $GH_TOKEN" "$@"
-    else
+    if [[ "$*" != *api.github.com* ]]; then
         command curl "${defaults[@]}" "$@"
+        return
     fi
+    if gitHubThrottled; then
+        noteGitHubThrottled
+        return 22
+    fi
+    local -a auth=()
+    [[ -n "${GH_TOKEN:-}" ]] && auth=(-H "Authorization: Bearer $GH_TOKEN")
+    if [[ -z "${PATCHER_GITHUB_RATELIMIT_FILE:-}" ]]; then
+        command curl "${defaults[@]}" "${auth[@]}" "$@"
+        return
+    fi
+    local headers rc
+    headers=$(mktemp -t patcher-gh) || { command curl "${defaults[@]}" "${auth[@]}" "$@"; return; }
+    # Our -D comes first, so a label that passes its own -D still gets it.
+    command curl "${defaults[@]}" "${auth[@]}" -D "$headers" "$@"
+    rc=$?
+    recordGitHubRateLimit "$headers"
+    rm -f "$headers"
+    return $rc
 }
 
 downloadURLFromGit() { # $1 git user name, $2 git repo name

@@ -13,7 +13,7 @@ struct Patcher: ParsableCommand {
         commandName: "patcher",
         abstract: "Scans and patches macOS applications using Installomator.",
         version: AppConstants.patcherVersion,
-        subcommands: [Scan.self, Check.self, LightScan.self, Stage.self, StageOnDemand.self, Apply.self, ApplyQuiet.self, EnsureTool.self, ResetHistory.self, ResetBrokenState.self, ResetLabel.self, RepairPermissions.self, CleanLogs.self, SendReport.self, TestWebhook.self, SyncMetadata.self, DialogDemo.self],
+        subcommands: [Scan.self, Check.self, LightScan.self, RetryRateLimited.self, Stage.self, StageOnDemand.self, Apply.self, ApplyQuiet.self, EnsureTool.self, ResetHistory.self, ResetBrokenState.self, ResetLabel.self, RepairPermissions.self, CleanLogs.self, SendReport.self, TestWebhook.self, SyncMetadata.self, DialogDemo.self],
 //        defaultSubcommand: Scan.self
     )
 }
@@ -194,6 +194,25 @@ extension Patcher {
                 checkScannedAppsForInstall()
             }
 
+            cleanupAfterRun()
+        }
+    }
+}
+
+extension Patcher {
+    struct RetryRateLimited: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "retryRateLimited",
+            abstract: "Re-run labels a scan or check deferred because the GitHub API rate limit was reached."
+        )
+
+        func run() throws {
+            Logger.log("Patcher Version: \(AppConstants.patcherVersion)")
+            Logger.log("Process ID: \(AppConstants.currentPid)")
+            configureLogging()
+
+            setupApplicationSupportFolders()
+            retryGitHubDeferredLabels()
             cleanupAfterRun()
         }
     }

@@ -76,6 +76,50 @@ func gitHubFailureDescription(response: URLResponse?, data: Data?) -> String? {
     return parts.joined(separator: " — ")
 }
 
+/// GitHub API rate-limit state shared by label runs, patcher and the scheduler.
+///
+/// The label `curl` wrapper (see AppConstants.processLabelZsh) writes `markerFileURL`
+/// as "<reset epoch> <token|anon>" when an api.github.com response says the limit is
+/// used up. Labels whose results came back incomplete because of it are deferred —
+/// not marked broken — and listed in config.json under `deferredLabelsKey`, with
+/// `deferredUntilKey` saying when the scheduler may retry them.
+enum GitHubRateLimit {
+    static let markerFileURL = AppConstants.patcherConfigFolderURL
+        .appendingPathComponent("github_ratelimit")
+
+    static let deferredLabelsKey = "gitHubRateLimitDeferredLabels"
+    static let deferredUntilKey  = "gitHubRateLimitDeferredUntil"
+
+    /// When the recorded rate limit resets, or nil if none is recorded or it has passed.
+    static func resetDate(now: Date = Date()) -> Date? {
+        guard let text = try? String(contentsOf: markerFileURL, encoding: .utf8),
+              let epoch = text.split(separator: " ").first.flatMap({ TimeInterval($0) }) else {
+            return nil
+        }
+        let date = Date(timeIntervalSince1970: epoch)
+        return date > now ? date : nil
+    }
+
+    /// Labels deferred by the rate limit and the earliest time to retry them
+    /// (nil when no time was recorded — retry whenever).
+    static func loadDeferral() -> (labels: [String], until: Date?) {
+        guard let data = try? Data(contentsOf: AppConstants.patcherConfigFileURL),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ([], nil)
+        }
+        let labels = config[deferredLabelsKey] as? [String] ?? []
+        let until = (config[deferredUntilKey] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
+        return (labels, until)
+    }
+
+    /// True when deferred labels are waiting and their retry time has come.
+    static func retryDue(now: Date = Date()) -> Bool {
+        let deferral = loadDeferral()
+        guard !deferral.labels.isEmpty else { return false }
+        return deferral.until.map { $0 <= now } ?? true
+    }
+}
+
 func resolveIconURL(for label: String) -> URL? {
     let preferences = Preferences.init()
     // 1. Admin-managed icons (highest priority — intentional overrides).
