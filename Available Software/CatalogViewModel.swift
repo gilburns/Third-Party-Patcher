@@ -71,7 +71,14 @@ final class CatalogViewModel: ObservableObject {
         // Discard any label names that have no corresponding label file on disk,
         // or that are flagged as broken in config.json (scan or stage failures).
         // This prevents stale, mistyped, or broken OptionalLabels entries from appearing in the grid.
-        let validLabels = preferences.optionalLabels.filter { label in
+        // With no managed or local preferences at all, offer every label that is likely to
+        // install (see trackerInstallableLabels), one per app. Otherwise the catalog is
+        // exactly what OptionalLabels lists.
+        let candidateLabels = preferences.usingBuiltInDefaults
+            ? trackerInstallableLabels()
+            : preferences.optionalLabels
+
+        var validLabels = candidateLabels.filter { label in
             guard labelFileExists(label) else {
                 NSLog("Available Software: label '%@' not found in label folders — skipping.", label)
                 return false
@@ -81,6 +88,19 @@ final class CatalogViewModel: ObservableObject {
                 return false
             }
             return true
+        }
+
+        // Collapse labels that install the same app to the group's preferred label, the way
+        // patcher's IgnoreDuplicateLabels does. Runs after the broken-label filter, so a
+        // group whose preferred label is broken still offers its other members.
+        if preferences.usingBuiltInDefaults && preferences.ignoreDuplicateLabels {
+            let duplicates = Set(DuplicateLabels.selection(
+                groups: DuplicateLabels.cachedOrBuiltInGroups(),
+                allLabels: Set(validLabels),
+                required: [],
+                preferPkgLabels: preferences.preferPkgLabels
+            ).ignored)
+            validLabels.removeAll { duplicates.contains($0) }
         }
 
         items = validLabels.map { label in
@@ -305,6 +325,36 @@ final class CatalogViewModel: ObservableObject {
     }
 
     /// Returns true if a label file exists in either the Installomator or managed labels folder.
+    /// Labels the cached Installomator-Tracker data says are likely to install, sorted by
+    /// label name: those it resolved (status "success"), plus those that returned a
+    /// downloadURL but no appNewVersion — Installomator installs those without comparing
+    /// versions. Empty when patcher hasn't cached the tracker data yet.
+    /// Accepts a top-level array or `{"labels": [...]}`, matching LabelTracker.parse.
+    private func trackerInstallableLabels() -> [String] {
+        guard let data = try? Data(contentsOf: AppConstants.labelTrackerCacheFileURL),
+              let json = try? JSONSerialization.jsonObject(with: data) else {
+            NSLog("Available Software: no Installomator-Tracker data cached — default catalog is empty.")
+            return []
+        }
+        let entries = (json as? [[String: Any]])
+            ?? ((json as? [String: Any])?["labels"] as? [[String: Any]])
+            ?? []
+        let labels = entries.compactMap { entry -> String? in
+            guard let label = entry["label"] as? String, !label.isEmpty else { return nil }
+            switch entry["status"] as? String {
+            case "success":
+                return label
+            case "missing appNewVersion":
+                let url = (entry["downloadURL"] as? String).flatMap(URL.init(string:))
+                let isWeb = ["http", "https"].contains(url?.scheme?.lowercased() ?? "")
+                return isWeb && !(url?.host ?? "").isEmpty ? label : nil
+            default:
+                return nil
+            }
+        }
+        return Array(Set(labels)).sorted()
+    }
+
     private func labelFileExists(_ label: String) -> Bool {
         let fm = FileManager.default
         return fm.fileExists(atPath: AppConstants.installomatorLabelsFolderURL.appendingPathComponent("\(label).sh").path)

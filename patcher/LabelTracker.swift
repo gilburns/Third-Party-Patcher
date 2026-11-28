@@ -53,7 +53,7 @@ enum LabelTracker {
 
     private static let download = CachedDownload(
         what: "Installomator-Tracker data",
-        cacheURL: AppConstants.patcherConfigFolderURL.appendingPathComponent("label_tracker.json"),
+        cacheURL: AppConstants.labelTrackerCacheFileURL,
         cacheMetaURL: AppConstants.patcherConfigFolderURL.appendingPathComponent("label_tracker_meta.plist"),
         maxCacheAge: maxCacheAge)
 

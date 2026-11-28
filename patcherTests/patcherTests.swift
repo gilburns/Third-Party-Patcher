@@ -931,3 +931,21 @@ struct NotificationTargetingTests {
         #expect(try decoder.decode(PatcherNotificationEvent.self, from: old).targetUID == nil)
     }
 }
+
+// MARK: - Available Software button visibility
+
+struct AvailableSoftwareButtonTests {
+
+    @Test func shownWhenNoPreferencesExist() {
+        #expect(Preferences(testPrefs: [:], usingBuiltInDefaults: true).showAvailableSoftwareButton)
+    }
+
+    @Test func hiddenWhenPreferencesExistWithoutOptionalLabels() {
+        #expect(!Preferences(testPrefs: ["LogVerbose": true]).showAvailableSoftwareButton)
+        #expect(!Preferences(testPrefs: ["OptionalLabels": "  "]).showAvailableSoftwareButton)
+    }
+
+    @Test func shownWhenOptionalLabelsDefined() {
+        #expect(Preferences(testPrefs: ["OptionalLabels": "zoom slack"]).showAvailableSoftwareButton)
+    }
+}

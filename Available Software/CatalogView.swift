@@ -343,7 +343,7 @@ struct CatalogView: View {
         .frame(minWidth: 850, minHeight: 680)
         .onAppear {
             catalog.loadItems(preferences: vm.preferences)
-            if vm.preferences.optionalLabels.isEmpty {
+            if catalog.items.isEmpty {
                 filterMode = .managedSoftware
             }
         }
