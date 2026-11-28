@@ -87,7 +87,7 @@ struct MenuStatusView: View {
                 }
             }
             Spacer()
-            if vm.isLoading {
+            if vm.isBusy {
                 ProgressView().scaleEffect(0.7).padding(.trailing, 4)
             }
             if vm.preferences.showHelpButton {
@@ -287,7 +287,11 @@ struct MenuStatusView: View {
                     .padding(.bottom, 2)
             }
 
-            if vm.stagedPatches.isEmpty, let startText = vm.initialDelayText {
+            if vm.stagedPatches.isEmpty, let status = vm.firstRunStatus {
+                // Fresh install — nothing has been scanned yet, so
+                // "All apps up to date" would be misleading.
+                FirstRunNotice(status: status)
+            } else if vm.stagedPatches.isEmpty, let startText = vm.initialDelayText {
                 // Initial deployment delay — nothing has been scanned yet, so
                 // "All apps up to date" would be misleading.
                 Label(startText, systemImage: "hourglass")
@@ -298,6 +302,26 @@ struct MenuStatusView: View {
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .padding(.top, 2)
+                }
+            } else if vm.stagedPatches.isEmpty, !vm.detectedPatches.isEmpty {
+                // Updates found but not downloaded yet — not "up to date". The
+                // Pending Downloads section below lists them.
+                if vm.activePhase == "stage" {
+                    Label("Downloading \(vm.detectedPatches.count) updates…",
+                          systemImage: "arrow.down.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(.blue)
+                } else {
+                    Label("\(vm.detectedPatches.count) updates found",
+                          systemImage: "arrow.down.circle")
+                        .font(.subheadline)
+                        .foregroundStyle(.blue)
+                    Text("They will download automatically, then be ready to install.",
+                         comment: "Pending Updates: shown under “N updates found” when updates were detected but not downloaded yet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 2)
+                        .wrapsInPopover()
                 }
             } else if vm.stagedPatches.isEmpty {
                 Label("All apps up to date", systemImage: "checkmark.circle.fill")
@@ -330,6 +354,68 @@ struct MenuStatusView: View {
                         cache: { openCacheFolder(patch.id) }
                     )
                 }
+            }
+        }
+    }
+
+    // MARK: - First run
+
+    /// Shown until the first scan lands, so a new install explains the minutes it spends
+    /// downloading app information and labels instead of looking idle.
+    private struct FirstRunNotice: View {
+        let status: PatcherMenuViewModel.FirstRunStatus
+
+        var body: some View {
+            HStack(alignment: .top, spacing: 8) {
+                Group {
+                    if status == .waiting {
+                        Image(systemName: "hourglass")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                .frame(width: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    title
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                    detail
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityElement(children: .combine)
+        }
+
+        private var title: Text {
+            switch status {
+            case .waiting:
+                return Text("Getting ready",
+                            comment: "Menu notice title on a new install, before the first update check has started.")
+            case .downloadingAppInfo, .scanning:
+                return Text("Setting up for the first time",
+                            comment: "Menu notice title on a new install while the first update check is being prepared or run.")
+            }
+        }
+
+        private var detail: Text {
+            switch status {
+            case .waiting:
+                return Text("The first check for installed apps and updates will start shortly.",
+                            comment: "Menu notice detail on a new install: the first scan has not started yet.")
+            case .downloadingAppInfo:
+                return Text("Downloading information about supported apps. This can take a few minutes.",
+                            comment: "Menu notice detail on a new install: the catalog of supported apps is downloading before the first scan.")
+            case .scanning:
+                return Text("Looking for installed apps and checking for updates. This can take a few minutes.",
+                            comment: "Menu notice detail on a new install: the first full scan of installed apps is running.")
             }
         }
     }
