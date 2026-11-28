@@ -99,6 +99,9 @@ class ZshScriptRunner {
         let timedOut: Bool
         /// The script's exit status; nil when it timed out or could not be launched.
         let exitStatus: Int32?
+        /// True when an api.github.com call in this run hit the rate limit or was
+        /// skipped because the limit was already used up.
+        var gitHubThrottled = false
     }
 
     /// Runs a script and returns its output, or nil on timeout.
@@ -112,11 +115,16 @@ class ZshScriptRunner {
         let process = Process()
         process.launchPath = "/bin/zsh"
         process.arguments = [scriptPath] + arguments
+        let throttledFileURL = AppConstants.patcherTempFolderURL
+            .appendingPathComponent("github_throttled_\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: throttledFileURL) }
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATCHER_GITHUB_RATELIMIT_FILE"] = GitHubRateLimit.markerFileURL.path
+        environment["PATCHER_GITHUB_THROTTLED_FILE"] = throttledFileURL.path
         if let token = gitHubToken {
-            var environment = ProcessInfo.processInfo.environment
             environment["GH_TOKEN"] = token
-            process.environment = environment
         }
+        process.environment = environment
 
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -144,7 +152,8 @@ class ZshScriptRunner {
         if result == .timedOut {
             Logger.log("⏳ Timeout reached: Killing script process.")
             process.terminate()
-            return ScriptResult(output: nil, timedOut: true, exitStatus: nil)
+            return ScriptResult(output: nil, timedOut: true, exitStatus: nil,
+                                gitHubThrottled: FileManager.default.fileExists(atPath: throttledFileURL.path))
         }
 
         // Read output
@@ -153,7 +162,8 @@ class ZshScriptRunner {
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         return ScriptResult(output: outputString, timedOut: false,
-                            exitStatus: launched ? process.terminationStatus : nil)
+                            exitStatus: launched ? process.terminationStatus : nil,
+                            gitHubThrottled: FileManager.default.fileExists(atPath: throttledFileURL.path))
     }
 }
 

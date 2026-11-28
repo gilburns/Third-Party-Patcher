@@ -103,6 +103,10 @@ struct PatcherScheduler {
         // Check is only relevant when scan won't already cover it this cycle.
         let checkDue     = !scanDue && shouldRunCheck(state: state, now: now)
                            && !blocked(.check, "Check")
+        // Labels a scan or check deferred because the GitHub API rate limit ran out,
+        // retried once it has reset. Not needed when a full scan runs this cycle.
+        let gitHubRetryDue = !scanDue && shouldRetryGitHubDeferred(now: now)
+                             && !blocked(.scan, "GitHub rate-limit retry")
         let stageDue     = shouldRunStage(state: state, now: now)
         let metadataDue  = shouldRunMetadataSync(state: state, now: now)
 
@@ -125,7 +129,7 @@ struct PatcherScheduler {
         // by confirming the response body from captive.apple.com says "Success".
         // apply is intentionally excluded — it runs from already-staged files.
         // lightScan is included because scanSingleLabel (called on hits) needs the network.
-        let networkPhaseDue = scanDue || lightScanDue || checkDue || stageRuns || metadataDue
+        let networkPhaseDue = scanDue || lightScanDue || checkDue || gitHubRetryDue || stageRuns || metadataDue
         let networkOK: Bool
         if networkPhaseDue {
             networkOK = isInternetAvailable()
@@ -181,6 +185,16 @@ struct PatcherScheduler {
             dirty = true
         } else if scanRan {
             Logger.log("ℹ️ Light scan: skipped — full scan ran this cycle.")
+        }
+
+        // ── GitHub rate-limit retry ───────────────────────────────────────────
+        // Re-runs only the labels deferred by the GitHub API rate limit, so they
+        // don't wait for the next full scan. No scheduler timer: patcher clears
+        // the deferred list as labels resolve.
+        if gitHubRetryDue && networkOK {
+            writeActivePhase("scan")
+            runSubcommand("retryRateLimited")
+            clearActivePhase()
         }
 
         // ── Check ─────────────────────────────────────────────────────────────
@@ -434,6 +448,18 @@ struct PatcherScheduler {
 
         Logger.log("ℹ️ Scan: not due (\(daysSince)/\(intervalDays)d since last scan).")
         return false
+    }
+
+    func shouldRetryGitHubDeferred(now: Date) -> Bool {
+        let deferral = GitHubRateLimit.loadDeferral()
+        guard !deferral.labels.isEmpty else { return false }
+        guard GitHubRateLimit.retryDue(now: now) else {
+            let until = deferral.until.map { DateFormatter.localizedString(from: $0, dateStyle: .short, timeStyle: .short) } ?? "unknown"
+            Logger.log("ℹ️ GitHub rate-limit retry: \(deferral.labels.count) label(s) deferred until \(until).")
+            return false
+        }
+        Logger.log("ℹ️ GitHub rate-limit retry: due for \(deferral.labels.count) deferred label(s).")
+        return true
     }
 
     func shouldRunLightScan(state: SchedulerState, now: Date) -> Bool {

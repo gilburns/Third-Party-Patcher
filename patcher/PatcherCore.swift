@@ -328,12 +328,7 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
     let shFiles = buildLabelFileList()
     let allLabelNames = shFiles.map { $0.deletingPathExtension().lastPathComponent }
 
-    var ignoredPatterns = preferences.ignoredLabels
-    appendSelfProtectionLabel(to: &ignoredPatterns)
-    appendManagedAppLabels(to: &ignoredPatterns, preferences: preferences)
-    appendNonProductionLabels(to: &ignoredPatterns, allLabels: allLabelNames, preferences: preferences)
-    appendPkgLabelDuplicates(to: &ignoredPatterns, allLabels: allLabelNames, preferences: preferences)
-    appendDuplicateLabels(to: &ignoredPatterns, allLabels: allLabelNames, preferences: preferences)
+    let ignoredPatterns = buildIgnoredPatterns(allLabels: allLabelNames, preferences: preferences)
     if !ignoredPatterns.isEmpty {
         Logger.log("⏭️ Ignored label patterns: \(ignoredPatterns.joined(separator: ", "))")
     }
@@ -370,6 +365,13 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
         var trackerResolvedLabels: [String] = []
         var brokenRetriedLabels: Set<String> = []
         var recoveredLabels: Set<String> = []
+        var gitHubDeferredLabels: Set<String> = []
+        var gitHubFallbackLabels: [String] = []
+
+        if let reset = GitHubRateLimit.resetDate() {
+            let time = DateFormatter.localizedString(from: reset, dateStyle: .none, timeStyle: .short)
+            Logger.log("⏳ GitHub API rate limit in effect until \(time) — api.github.com calls will be skipped; affected labels are deferred.")
+        }
 
         // Iterate through each script file
         for fileURL in shFiles {
@@ -418,8 +420,19 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
                 }
             }
 
-            // Run the script (falling back to Installomator-Tracker values if it fails)
-            guard let jsonDict = resolveLabelOutput(label: label, labelFileURL: fileURL, scriptPath: scriptPath) else {
+            // Run the script (falling back to Installomator-Tracker values if it fails).
+            // A result the GitHub API rate limit left incomplete is retried later instead
+            // of being marked broken or written over the last good result.
+            let resolution = runLabel(label: label, labelFileURL: fileURL, scriptPath: scriptPath)
+            if resolution.deferredByGitHubRateLimit {
+                logGitHubDeferral(label)
+                gitHubDeferredLabels.insert(label)
+                continue
+            }
+            // Hit the limit but still came back complete — the github.com release-page
+            // fallback (or a non-API source) did the work.
+            if resolution.gitHubThrottled { gitHubFallbackLabels.append(label) }
+            guard let jsonDict = resolution.output else {
                 if !brokenRetriedLabels.contains(label) { newlyBrokenLabels.append(label) }
                 continue
             }
@@ -444,12 +457,15 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
 
         let scanEnd = Date()
         let duration = scanEnd.timeIntervalSince(scanStart)
-        Logger.log("✅ Scan complete — \(scannedCount) scanned, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(String(format: "%.2f", duration))s")
+        Logger.log("✅ Scan complete — \(scannedCount) scanned, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
         if !newlyBrokenLabels.isEmpty {
             Logger.log("⚠️ Newly broken labels: \(newlyBrokenLabels.joined(separator: ", "))")
         }
         if !trackerResolvedLabels.isEmpty {
             Logger.log("🛰️ Resolved via Installomator-Tracker: \(trackerResolvedLabels.joined(separator: ", "))")
+        }
+        if !gitHubFallbackLabels.isEmpty {
+            Logger.log("⏳ Resolved despite the GitHub API rate limit: \(gitHubFallbackLabels.joined(separator: ", "))")
         }
         if !recoveredLabels.isEmpty {
             Logger.log("🔁 Recovered from the broken list: \(recoveredLabels.sorted().joined(separator: ", "))")
@@ -470,6 +486,8 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
             "lastScanFullBrokenRecoveredLabels": recoveredLabels.sorted(),
             "lastScanBrokenLabels": updatedBrokenLabels
         ])
+        // The scan attempted every label, so its deferrals replace any earlier list.
+        saveGitHubDeferral(deferred: gitHubDeferredLabels, attempted: [], replace: true)
 
     } catch {
         Logger.log("Error accessing folder: \(error)")
@@ -584,12 +602,7 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
 
     let allLabelNames = buildLabelFileList().map { $0.deletingPathExtension().lastPathComponent }
 
-    var ignoredPatterns = preferences.ignoredLabels
-    appendSelfProtectionLabel(to: &ignoredPatterns)
-    appendManagedAppLabels(to: &ignoredPatterns, preferences: preferences)
-    appendNonProductionLabels(to: &ignoredPatterns, allLabels: allLabelNames, preferences: preferences)
-    appendPkgLabelDuplicates(to: &ignoredPatterns, allLabels: allLabelNames, preferences: preferences)
-    appendDuplicateLabels(to: &ignoredPatterns, allLabels: allLabelNames, preferences: preferences)
+    let ignoredPatterns = buildIgnoredPatterns(allLabels: allLabelNames, preferences: preferences)
     if !ignoredPatterns.isEmpty {
         Logger.log("⏭️ Ignored label patterns: \(ignoredPatterns.joined(separator: ", "))")
     }
@@ -636,6 +649,9 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
         var trackerResolvedLabels: [String] = []
         var brokenRetriedLabels: Set<String> = []
         var recoveredLabels: Set<String> = []
+        var gitHubDeferredLabels: Set<String> = []
+        var gitHubAttemptedLabels: Set<String> = []
+        var gitHubFallbackLabels: [String] = []
 
         for label in discoveredLabels {
             if !ignoredPatterns.isEmpty && labelIsIgnored(label, patterns: ignoredPatterns) {
@@ -698,7 +714,17 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
                 }
             }
 
-            guard let jsonDict = resolveLabelOutput(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath) else {
+            gitHubAttemptedLabels.insert(label)
+            let resolution = runLabel(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath)
+            if resolution.deferredByGitHubRateLimit {
+                logGitHubDeferral(label)
+                gitHubDeferredLabels.insert(label)
+                continue
+            }
+            // Hit the limit but still came back complete — the github.com release-page
+            // fallback (or a non-API source) did the work.
+            if resolution.gitHubThrottled { gitHubFallbackLabels.append(label) }
+            guard let jsonDict = resolution.output else {
                 if !brokenRetriedLabels.contains(label) { newlyBrokenLabels.append(label) }
                 continue
             }
@@ -721,12 +747,15 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
         let checkEnd = Date()
         let duration = checkEnd.timeIntervalSince(checkStart)
         Logger.log("--------------------------------------------------")
-        Logger.log("✅ Update check complete — \(checkedCount) checked, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(String(format: "%.2f", duration))s")
+        Logger.log("✅ Update check complete — \(checkedCount) checked, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
         if !newlyBrokenLabels.isEmpty {
             Logger.log("⚠️ Newly broken labels: \(newlyBrokenLabels.joined(separator: ", "))")
         }
         if !trackerResolvedLabels.isEmpty {
             Logger.log("🛰️ Resolved via Installomator-Tracker: \(trackerResolvedLabels.joined(separator: ", "))")
+        }
+        if !gitHubFallbackLabels.isEmpty {
+            Logger.log("⏳ Resolved despite the GitHub API rate limit: \(gitHubFallbackLabels.joined(separator: ", "))")
         }
         if !recoveredLabels.isEmpty {
             Logger.log("🔁 Recovered from the broken list: \(recoveredLabels.sorted().joined(separator: ", "))")
@@ -747,12 +776,26 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
             "lastCheckBrokenRecoveredLabels": recoveredLabels.sorted(),
             "lastScanBrokenLabels": updatedBrokenLabels
         ])
+        saveGitHubDeferral(deferred: gitHubDeferredLabels, attempted: gitHubAttemptedLabels)
 
     } catch {
         Logger.log("❌ Error during update check: \(error)")
     }
 }
 
+
+/// The ignored-label patterns for this run: the IgnoredLabels preference plus labels
+/// patcher excludes itself (self-protection, MDM-managed apps, non-production labels,
+/// pkg duplicates, duplicate label groups). The append helpers log what they add.
+private func buildIgnoredPatterns(allLabels: [String], preferences: Preferences) -> [String] {
+    var patterns = preferences.ignoredLabels
+    appendSelfProtectionLabel(to: &patterns)
+    appendManagedAppLabels(to: &patterns, preferences: preferences)
+    appendNonProductionLabels(to: &patterns, allLabels: allLabels, preferences: preferences)
+    appendPkgLabelDuplicates(to: &patterns, allLabels: allLabels, preferences: preferences)
+    appendDuplicateLabels(to: &patterns, allLabels: allLabels, preferences: preferences)
+    return patterns
+}
 
 private func labelIsIgnored(_ label: String, patterns: [String]) -> Bool {
     patterns.contains { NSPredicate(format: "self LIKE[c] %@", $0).evaluate(with: label) }
@@ -934,18 +977,145 @@ struct FoundInstall {
 /// to Installomator-Tracker values where that applies (see LabelTracker.fallbackOutput);
 /// such output carries `resolvedVia = "tracker"`. Returns nil when the label can't be resolved.
 func resolveLabelOutput(label: String, labelFileURL: URL, scriptPath: String) -> [String: Any]? {
+    runLabel(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath).output
+}
+
+/// A label run's resolved output plus whether the GitHub API rate limit got in its way.
+struct LabelResolution {
+    let output: [String: Any]?
+    let gitHubThrottled: Bool
+
+    /// True when the rate limit left this result incomplete — the label failed, or came
+    /// back without appNewVersion — so it should be retried later rather than marked
+    /// broken or written over the last good result. Installomator-Tracker values count
+    /// as complete.
+    var deferredByGitHubRateLimit: Bool {
+        guard gitHubThrottled else { return false }
+        guard let output else { return true }
+        if output["resolvedVia"] as? String == "tracker" { return false }
+        return ((output["appNewVersion"] as? String) ?? "").isEmpty
+    }
+}
+
+/// Like resolveLabelOutput, but also reports whether the run hit the GitHub API rate limit.
+func runLabel(label: String, labelFileURL: URL, scriptPath: String) -> LabelResolution {
     let result = ZshScriptRunner.runScriptResult(at: scriptPath, arguments: [labelFileURL.path])
     let parsed = result.output.flatMap { $0.isEmpty ? nil : parseScriptOutput($0) }
 
     if let parsed, validateLabelRequiredKeys(parsed, label: label) {
-        return parsed
+        return LabelResolution(output: parsed, gitHubThrottled: result.gitHubThrottled)
     }
     if parsed == nil {
         let how = result.timedOut ? "timed out" : "exit \(result.exitStatus.map(String.init) ?? "?")"
         Logger.log("❌ Failed to run script or parse JSON for \(labelFileURL.path) (\(how))")
     }
-    return LabelTracker.fallbackOutput(label: label, labelFileURL: labelFileURL,
-                                       result: result, localOutput: parsed)
+    let fallback = LabelTracker.fallbackOutput(label: label, labelFileURL: labelFileURL,
+                                               result: result, localOutput: parsed)
+    return LabelResolution(output: fallback, gitHubThrottled: result.gitHubThrottled)
+}
+
+// MARK: - GitHub rate-limit deferral
+
+/// Logs that `label` was deferred by the GitHub API rate limit.
+private func logGitHubDeferral(_ label: String) {
+    let until = GitHubRateLimit.resetDate().map {
+        " until \(DateFormatter.localizedString(from: $0, dateStyle: .none, timeStyle: .short))"
+    } ?? ""
+    Logger.log("⏳ \(label): GitHub API rate limit reached — keeping the previous result and retrying\(until)")
+}
+
+/// Saves the rate-limit deferral list to config.json. `attempted` labels drop off the
+/// existing list (they ran this time), `deferred` ones are added, and the retry time
+/// becomes the recorded reset — or now, if the limit has already reset.
+/// A full scan passes `replace: true`, since it attempted every label.
+private func saveGitHubDeferral(deferred: Set<String>, attempted: Set<String>, replace: Bool = false) {
+    let existing = GitHubRateLimit.loadDeferral().labels
+    let previous = replace ? [] : Set(existing)
+    let labels = previous.subtracting(attempted).union(deferred).sorted()
+    if labels.isEmpty && existing.isEmpty { return }   // nothing deferred before or now
+    var updates: [String: Any] = [GitHubRateLimit.deferredLabelsKey: labels]
+    if labels.isEmpty {
+        updates[GitHubRateLimit.deferredUntilKey] = ""
+    } else {
+        let until = GitHubRateLimit.resetDate() ?? Date()
+        updates[GitHubRateLimit.deferredUntilKey] = ISO8601DateFormatter().string(from: until)
+        let time = DateFormatter.localizedString(from: until, dateStyle: .none, timeStyle: .short)
+        Logger.log("⏳ GitHub API rate limit — \(labels.count) label(s) deferred, retrying after \(time): \(labels.joined(separator: ", "))")
+        if Preferences().gitHubToken == nil {
+            Logger.log("ℹ️ Unauthenticated GitHub API calls are limited to 60/hour per public IP. Set GitHubToken to raise the limit.")
+        }
+    }
+    updateConfigJSON(updates)
+}
+
+/// Re-runs labels deferred by the GitHub API rate limit (the scheduler calls this once
+/// the limit has reset). Labels that resolve are processed as a check would; labels
+/// that hit the limit again stay deferred; labels that fail without hitting it are
+/// added to the broken list.
+func retryGitHubDeferredLabels() {
+    let deferral = GitHubRateLimit.loadDeferral()
+    guard !deferral.labels.isEmpty else {
+        Logger.log("ℹ️ No labels deferred by the GitHub API rate limit.")
+        return
+    }
+    if let reset = GitHubRateLimit.resetDate() {
+        let time = DateFormatter.localizedString(from: reset, dateStyle: .none, timeStyle: .short)
+        Logger.log("⏳ GitHub API rate limit still in effect until \(time) — not retrying \(deferral.labels.count) deferred label(s) yet.")
+        return
+    }
+
+    let preferences = Preferences()
+    let allLabelNames = buildLabelFileList().map { $0.deletingPathExtension().lastPathComponent }
+    let ignoredPatterns = buildIgnoredPatterns(allLabels: allLabelNames, preferences: preferences)
+    let requiredLabels = Set(preferences.requiredLabels)
+
+    guard let scriptPath = ZshScriptRunner.writeScriptToFile(AppConstants.processLabelZsh)?.path else {
+        Logger.log("❌ Failed to write process script — not retrying deferred labels.")
+        return
+    }
+
+    Logger.log("🔁 Retrying \(deferral.labels.count) label(s) deferred by the GitHub API rate limit: \(deferral.labels.joined(separator: ", "))")
+    var attempted: Set<String> = []
+    var deferredAgain: Set<String> = []
+    var newlyBroken: [String] = []
+    var resolvedCount = 0
+
+    for label in deferral.labels {
+        attempted.insert(label)
+        if labelIsIgnored(label, patterns: ignoredPatterns) && !requiredLabels.contains(label) {
+            Logger.log("⏭️ \(label) is now ignored — dropping it from the deferred list")
+            continue
+        }
+        guard let labelFileURL = resolveLabel(name: label) else {
+            Logger.log("⚠️ Label file not found for deferred label '\(label)' — dropping it")
+            continue
+        }
+        Logger.log("--------------------------------------------------")
+        Logger.log("📜 Retrying deferred label: \(label)")
+        let resolution = runLabel(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath)
+        if resolution.deferredByGitHubRateLimit {
+            logGitHubDeferral(label)
+            deferredAgain.insert(label)
+            continue
+        }
+        guard let jsonDict = resolution.output else {
+            newlyBroken.append(label)
+            continue
+        }
+        processScriptData(jsonDict)
+        resolvedCount += 1
+    }
+
+    if !newlyBroken.isEmpty {
+        let currentVersion = loadEffectiveLabelsVersion()
+        let previous = loadPreviousBrokenState()
+        let carried = previous.installomatorVersion == currentVersion ? Set(previous.labels) : []
+        let updated = carried.union(newlyBroken).sorted()
+        Logger.log("⚠️ Newly broken labels: \(newlyBroken.joined(separator: ", "))")
+        updateConfigJSON(["lastScanBrokenLabels": updated])
+    }
+    saveGitHubDeferral(deferred: deferredAgain, attempted: attempted)
+    Logger.log("✅ Deferred-label retry complete — \(resolvedCount) resolved, \(deferredAgain.count) still deferred, \(newlyBroken.count) newly broken")
 }
 
 func validateLabelRequiredKeys(_ jsonDict: [String: Any], label: String) -> Bool {
