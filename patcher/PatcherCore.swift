@@ -332,6 +332,7 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
     if !ignoredPatterns.isEmpty {
         Logger.log("⏭️ Ignored label patterns: \(ignoredPatterns.joined(separator: ", "))")
     }
+    LabelTracker.preload()
 
     let requiredLabels = Set(preferences.requiredLabels)
     if !requiredLabels.isEmpty {

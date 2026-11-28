@@ -78,7 +78,6 @@
 				DialogAppearance.swift,
 				DialogDemo.swift,
 				DuplicateLabels.swift,
-				DuplicateLabelsSnapshot.swift,
 				InstallomatorLabels.swift,
 				LabelTracker.swift,
 				LiveProgress.swift,

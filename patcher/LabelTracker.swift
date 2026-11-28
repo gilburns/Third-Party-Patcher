@@ -53,7 +53,7 @@ enum LabelTracker {
 
     private static let download = CachedDownload(
         what: "Installomator-Tracker data",
-        cacheURL: AppConstants.patcherConfigFolderURL.appendingPathComponent("label_tracker.json"),
+        cacheURL: AppConstants.labelTrackerCacheFileURL,
         cacheMetaURL: AppConstants.patcherConfigFolderURL.appendingPathComponent("label_tracker_meta.plist"),
         maxCacheAge: maxCacheAge)
 
@@ -62,6 +62,13 @@ enum LabelTracker {
     private static let entries: [String: Entry]? = load()
 
     // MARK: - Queries
+
+    /// Loads (downloads or revalidates) the tracker data now rather than at the first
+    /// failing label, so every full scan leaves a fresh cached copy for Available
+    /// Software's default catalog on Macs with no preferences configured.
+    static func preload() {
+        _ = entries
+    }
 
     /// The tracker's entry for a label, when the tracker currently resolves it.
     static func resolvedEntry(for label: String) -> Entry? {

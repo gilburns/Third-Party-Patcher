@@ -239,7 +239,7 @@ struct MenuStatusView: View {
 
                 Spacer()
 
-                if !vm.preferences.optionalLabels.isEmpty {
+                if vm.preferences.showAvailableSoftwareButton {
                     Button {
                         let config = NSWorkspace.OpenConfiguration()
                         config.activates = true

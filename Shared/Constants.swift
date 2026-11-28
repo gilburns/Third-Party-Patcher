@@ -149,6 +149,18 @@ struct AppConstants {
             .appendingPathComponent("config.json")
     }()
 
+    /// Cached copy of the duplicate label list (DuplicateLabelsURL), refreshed by patcher.
+    static let duplicateLabelsCacheFileURL: URL = {
+        patcherConfigFolderURL
+            .appendingPathComponent("duplicate_labels.json")
+    }()
+
+    /// Cached copy of Installomator-Tracker's label_status.json, refreshed by patcher.
+    static let labelTrackerCacheFileURL: URL = {
+        patcherConfigFolderURL
+            .appendingPathComponent("label_tracker.json")
+    }()
+
     /// Accumulates stage/apply results between scheduled webhook notification sends.
     /// Cleared automatically after each successful sendReport run.
     static let webhookReportLogURL: URL = {

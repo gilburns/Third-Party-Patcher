@@ -26,10 +26,15 @@ struct Preferences {
     /// Describes where the preferences were loaded from, for logging.
     let source: String
 
+    /// True when neither the managed nor the local preferences file exists, so every
+    /// setting is running on its built-in default.
+    let usingBuiltInDefaults: Bool
+
     /// For testing only — initialises directly from a dictionary without reading any plist.
-    init(testPrefs: [String: Any]) {
+    init(testPrefs: [String: Any], usingBuiltInDefaults: Bool = false) {
         prefs  = testPrefs
         source = "test"
+        self.usingBuiltInDefaults = usingBuiltInDefaults
     }
 
     init() {
@@ -51,6 +56,7 @@ struct Preferences {
             prefs  = [:]
             source = "none (using defaults)"
         }
+        usingBuiltInDefaults = (managed == nil && local == nil)
     }
 
     // MARK: - Logging
@@ -222,6 +228,14 @@ struct Preferences {
     var optionalLabels: [String] {
         guard let value = prefs["OptionalLabels"] as? String else { return [] }
         return value.split(separator: " ").map(String.init).filter { !$0.isEmpty }
+    }
+
+    /// Whether PatcherMenu offers the Available Software button. Shown when OptionalLabels
+    /// lists at least one label, or when no preferences file exists at all — an unconfigured
+    /// Mac still gets the Managed Software view. Once any managed or local preferences are
+    /// defined, an empty OptionalLabels hides the button.
+    var showAvailableSoftwareButton: Bool {
+        !optionalLabels.isEmpty || usingBuiltInDefaults
     }
     
     /// GitHub personal access token used to authenticate api.github.com requests made while
