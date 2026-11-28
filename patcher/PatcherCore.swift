@@ -366,6 +366,7 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
         var brokenRetriedLabels: Set<String> = []
         var recoveredLabels: Set<String> = []
         var gitHubDeferredLabels: Set<String> = []
+        var gitHubFallbackLabels: [String] = []
 
         if let reset = GitHubRateLimit.resetDate() {
             let time = DateFormatter.localizedString(from: reset, dateStyle: .none, timeStyle: .short)
@@ -428,6 +429,9 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
                 gitHubDeferredLabels.insert(label)
                 continue
             }
+            // Hit the limit but still came back complete — the github.com release-page
+            // fallback (or a non-API source) did the work.
+            if resolution.gitHubThrottled { gitHubFallbackLabels.append(label) }
             guard let jsonDict = resolution.output else {
                 if !brokenRetriedLabels.contains(label) { newlyBrokenLabels.append(label) }
                 continue
@@ -453,12 +457,15 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
 
         let scanEnd = Date()
         let duration = scanEnd.timeIntervalSince(scanStart)
-        Logger.log("✅ Scan complete — \(scannedCount) scanned, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(String(format: "%.2f", duration))s")
+        Logger.log("✅ Scan complete — \(scannedCount) scanned, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
         if !newlyBrokenLabels.isEmpty {
             Logger.log("⚠️ Newly broken labels: \(newlyBrokenLabels.joined(separator: ", "))")
         }
         if !trackerResolvedLabels.isEmpty {
             Logger.log("🛰️ Resolved via Installomator-Tracker: \(trackerResolvedLabels.joined(separator: ", "))")
+        }
+        if !gitHubFallbackLabels.isEmpty {
+            Logger.log("⏳ Resolved despite the GitHub API rate limit: \(gitHubFallbackLabels.joined(separator: ", "))")
         }
         if !recoveredLabels.isEmpty {
             Logger.log("🔁 Recovered from the broken list: \(recoveredLabels.sorted().joined(separator: ", "))")
@@ -644,6 +651,7 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
         var recoveredLabels: Set<String> = []
         var gitHubDeferredLabels: Set<String> = []
         var gitHubAttemptedLabels: Set<String> = []
+        var gitHubFallbackLabels: [String] = []
 
         for label in discoveredLabels {
             if !ignoredPatterns.isEmpty && labelIsIgnored(label, patterns: ignoredPatterns) {
@@ -713,6 +721,9 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
                 gitHubDeferredLabels.insert(label)
                 continue
             }
+            // Hit the limit but still came back complete — the github.com release-page
+            // fallback (or a non-API source) did the work.
+            if resolution.gitHubThrottled { gitHubFallbackLabels.append(label) }
             guard let jsonDict = resolution.output else {
                 if !brokenRetriedLabels.contains(label) { newlyBrokenLabels.append(label) }
                 continue
@@ -736,12 +747,15 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
         let checkEnd = Date()
         let duration = checkEnd.timeIntervalSince(checkStart)
         Logger.log("--------------------------------------------------")
-        Logger.log("✅ Update check complete — \(checkedCount) checked, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(String(format: "%.2f", duration))s")
+        Logger.log("✅ Update check complete — \(checkedCount) checked, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
         if !newlyBrokenLabels.isEmpty {
             Logger.log("⚠️ Newly broken labels: \(newlyBrokenLabels.joined(separator: ", "))")
         }
         if !trackerResolvedLabels.isEmpty {
             Logger.log("🛰️ Resolved via Installomator-Tracker: \(trackerResolvedLabels.joined(separator: ", "))")
+        }
+        if !gitHubFallbackLabels.isEmpty {
+            Logger.log("⏳ Resolved despite the GitHub API rate limit: \(gitHubFallbackLabels.joined(separator: ", "))")
         }
         if !recoveredLabels.isEmpty {
             Logger.log("🔁 Recovered from the broken list: \(recoveredLabels.sorted().joined(separator: ", "))")
