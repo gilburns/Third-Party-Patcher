@@ -63,6 +63,13 @@ enum LabelTracker {
 
     // MARK: - Queries
 
+    /// Loads (downloads or revalidates) the tracker data now rather than at the first
+    /// failing label, so every full scan leaves a fresh cached copy for Available
+    /// Software's default catalog on Macs with no preferences configured.
+    static func preload() {
+        _ = entries
+    }
+
     /// The tracker's entry for a label, when the tracker currently resolves it.
     static func resolvedEntry(for label: String) -> Entry? {
         guard let entry = entries?[label], entry.resolved else { return nil }
