@@ -938,8 +938,10 @@ struct PatcherScheduler {
     }
 
     /// Installs, updates, or removes a per-user LaunchAgent in /Library/LaunchAgents and
-    /// bootstraps/boots it out for the current console user. The plist is rewritten (and the
-    /// agent reloaded) only when its contents differ from what is on disk.
+    /// bootstraps/boots it out in every logged-in GUI session — the console user and any
+    /// users switched out via fast user switching. The plist is rewritten (and the agent
+    /// reloaded) only when its contents differ from what is on disk. Users who log in later
+    /// get the agent from launchd at login.
     private func reconcileLaunchAgent(name: String, enabled: Bool, plistURL: URL, binaryURL: URL, plist: [String: Any]) {
         let plistExists = FileManager.default.fileExists(atPath: plistURL.path)
 
@@ -950,30 +952,30 @@ struct PatcherScheduler {
                 Logger.log("⚠️ \(name) binary not found at \(binaryURL.path) — skipping LaunchAgent install.")
                 return
             }
-            let uid = consoleUserUID()
-            if plistExists, let uid {
+            let uids = guiSessionUIDs
+            if plistExists {
                 // Contents changed — unload the old definition before loading the new one.
-                runLaunchctl(["bootout", "gui/\(uid)", plistURL.path])
+                for uid in uids { runLaunchctl(["bootout", "gui/\(uid)", plistURL.path]) }
             }
             guard writeLaunchAgent(plist, name: name, to: plistURL) else { return }
-            guard let uid else {
-                Logger.log("⚠️ \(name): could not determine console user UID — LaunchAgent written but not bootstrapped.")
+            guard !uids.isEmpty else {
+                Logger.log("ℹ️ \(name): no user logged in — LaunchAgent written, will load at next login.")
                 return
             }
-            let rc = runLaunchctl(["bootstrap", "gui/\(uid)", plistURL.path])
-            // exit 36 = already bootstrapped; treat as success
-            Logger.log(rc == 0 || rc == 36
-                ? "✅ \(name) LaunchAgent bootstrapped for uid \(uid)."
-                : "⚠️ \(name) LaunchAgent bootstrap exited \(rc).")
+            for uid in uids {
+                let rc = runLaunchctl(["bootstrap", "gui/\(uid)", plistURL.path])
+                // exit 36 = already bootstrapped; treat as success
+                Logger.log(rc == 0 || rc == 36
+                    ? "✅ \(name) LaunchAgent bootstrapped for uid \(uid)."
+                    : "⚠️ \(name) LaunchAgent bootstrap for uid \(uid) exited \(rc).")
+            }
         } else {
             guard plistExists else { return }
-            if let uid = consoleUserUID() {
+            for uid in guiSessionUIDs {
                 let rc = runLaunchctl(["bootout", "gui/\(uid)", plistURL.path])
                 Logger.log(rc == 0
                     ? "✅ \(name) LaunchAgent unloaded for uid \(uid)."
-                    : "⚠️ \(name) LaunchAgent bootout exited \(rc) — removing plist anyway.")
-            } else {
-                Logger.log("⚠️ \(name): could not determine console user UID — removing plist without bootout.")
+                    : "⚠️ \(name) LaunchAgent bootout for uid \(uid) exited \(rc) — removing plist anyway.")
             }
             do {
                 try FileManager.default.removeItem(at: plistURL)
@@ -1002,23 +1004,6 @@ struct PatcherScheduler {
             Logger.log("❌ Failed to write \(name) LaunchAgent: \(error)")
             return false
         }
-    }
-
-    /// Returns the UID of the user currently logged in at the console,
-    /// or nil if no user is logged in or the owner cannot be determined.
-    private func consoleUserUID() -> uid_t? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/stat")
-        process.arguments = ["-f", "%u", "/dev/console"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError  = Pipe()
-        guard (try? process.run()) != nil else { return nil }
-        process.waitUntilExit()
-        let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard let uid = uid_t(output), uid > 0 else { return nil }
-        return uid
     }
 
     /// Runs launchctl with the given arguments. Returns the exit code.

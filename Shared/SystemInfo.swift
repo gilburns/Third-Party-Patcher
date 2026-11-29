@@ -47,6 +47,26 @@ public var isConsoleScreenLocked: Bool {
     return (session["CGSSessionScreenIsLocked"] as? Bool) == true
 }
 
+/// UIDs of every logged-in GUI session: the console user plus anyone switched out via
+/// fast user switching. Reads `IOConsoleUsers`, which lists one entry per GUI session and
+/// is visible to root daemons. Sessions still at the login window (login not finished) and
+/// root are excluded. Returns an empty array when no one is logged in.
+public var guiSessionUIDs: [uid_t] {
+    let root = IORegistryGetRootEntry(kIOMainPortDefault)
+    defer { IOObjectRelease(root) }
+    guard let users = IORegistryEntryCreateCFProperty(root, "IOConsoleUsers" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? [[String: Any]]
+    else { return [] }
+    let uids = users.compactMap { session -> uid_t? in
+        guard (session["kCGSessionLoginDoneKey"] as? Bool) != false,
+              let uid = (session["kCGSSessionUserIDKey"] as? NSNumber)?.uint32Value,
+              uid > 0
+        else { return nil }
+        return uid
+    }
+    return Array(Set(uids)).sorted()
+}
+
 /// True when `uid` can't see a prompt right now: someone else is at the screen (fast user
 /// switching, or the login window), or the screen is locked.
 public func isAwayFromScreen(uid: uid_t) -> Bool {

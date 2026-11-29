@@ -312,32 +312,55 @@ install -m 0644 "$LAUNCHDAEMON_SRC" "$PAYLOAD_DIR${LAUNCHDAEMON_DIR}/${LAUNCHDAE
 
 # ── Pre/postinstall scripts ───────────────────────────────────────────────────
 #
-#  preinstall:  unloads the scheduler before binaries are replaced (safe upgrade)
-#  postinstall: loads the scheduler after the new files are in place
+#  preinstall:  unloads the scheduler and the per-user agents, and quits
+#               Available Software, before binaries are replaced (safe upgrade)
+#  postinstall: loads the scheduler and the per-user agents after the new files
+#               are in place
+#
+#  Per-user agents are handled for every GUI session, not just the console user:
+#  with Fast User Switching, users in background sessions have them loaded too.
 
 cat > "$SCRIPTS_DIR/preinstall" << 'PREINSTALL'
 #!/bin/zsh
+# UIDs of every logged-in GUI session (console plus Fast User Switching sessions).
+# Each GUI session has its own loginwindow running as that user; at the login
+# window it runs as root, which is excluded.
+gui_session_uids() {
+    /bin/ps -axo uid=,comm= | /usr/bin/awk '$1 != 0 && $2 ~ /loginwindow$/ { print $1 }' | /usr/bin/sort -un
+}
+
 # Unload the scheduler if it is currently running (handles upgrades).
 /bin/launchctl bootout system/com.gilburns.patcher.scheduler 2>/dev/null
 
-# Unload the PatcherMenu and PatcherNotifier LaunchAgents for the console user if installed.
-for AGENT_PLIST in /Library/LaunchAgents/com.gilburns.patcher.menu.plist \
-                   /Library/LaunchAgents/com.gilburns.patcher.notifier.plist; do
-    [[ -f "$AGENT_PLIST" ]] || continue
-    CONSOLE_USER=$(stat -f "%Su" /dev/console 2>/dev/null)
-    if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" ]]; then
-        CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null)
-        if [[ -n "$CONSOLE_UID" ]]; then
-            /bin/launchctl bootout gui/${CONSOLE_UID} "$AGENT_PLIST" 2>/dev/null
-        fi
-    fi
+# Unload the PatcherMenu and PatcherNotifier LaunchAgents in every GUI session.
+for SESSION_UID in $(gui_session_uids); do
+    for AGENT_LABEL in com.gilburns.patcher.menu com.gilburns.patcher.notifier; do
+        /bin/launchctl print "gui/${SESSION_UID}/${AGENT_LABEL}" >/dev/null 2>&1 || continue
+        /bin/launchctl bootout "gui/${SESSION_UID}/${AGENT_LABEL}" 2>/dev/null
+    done
 done
+
+# Quit Available Software in every session so its bundle isn't replaced underneath it.
+# SIGTERM first; force-kill anything still running after a few seconds.
+if /usr/bin/pgrep -x "Available Software" >/dev/null 2>&1; then
+    /usr/bin/pkill -TERM -x "Available Software" 2>/dev/null
+    for _ in {1..10}; do
+        /usr/bin/pgrep -x "Available Software" >/dev/null 2>&1 || break
+        sleep 0.5
+    done
+    /usr/bin/pkill -KILL -x "Available Software" 2>/dev/null
+fi
 
 exit 0
 PREINSTALL
 
 cat > "$SCRIPTS_DIR/postinstall" << 'POSTINSTALL'
 #!/bin/zsh
+# UIDs of every logged-in GUI session (see preinstall).
+gui_session_uids() {
+    /bin/ps -axo uid=,comm= | /usr/bin/awk '$1 != 0 && $2 ~ /loginwindow$/ { print $1 }' | /usr/bin/sort -un
+}
+
 # Create the log folder before the daemon loads. Otherwise launchd creates it
 # (root-only, 0700) for StandardErrorPath, and standard users can't open it in Finder.
 /bin/mkdir -p /Library/Logs/Patcher
@@ -348,17 +371,13 @@ sleep 10
 # Load (or reload) the scheduler daemon.
 /bin/launchctl bootstrap system /Library/LaunchDaemons/com.gilburns.patcher.scheduler.plist
 
-# Load the PatcherMenu and PatcherNotifier LaunchAgents for the console user if installed.
-for AGENT_PLIST in /Library/LaunchAgents/com.gilburns.patcher.menu.plist \
-                   /Library/LaunchAgents/com.gilburns.patcher.notifier.plist; do
-    [[ -f "$AGENT_PLIST" ]] || continue
-    CONSOLE_USER=$(stat -f "%Su" /dev/console 2>/dev/null)
-    if [[ -n "$CONSOLE_USER" && "$CONSOLE_USER" != "root" && "$CONSOLE_USER" != "loginwindow" ]]; then
-        CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null)
-        if [[ -n "$CONSOLE_UID" ]]; then
-            /bin/launchctl bootstrap gui/${CONSOLE_UID} "$AGENT_PLIST"
-        fi
-    fi
+# Load the PatcherMenu and PatcherNotifier LaunchAgents in every GUI session.
+for SESSION_UID in $(gui_session_uids); do
+    for AGENT_PLIST in /Library/LaunchAgents/com.gilburns.patcher.menu.plist \
+                       /Library/LaunchAgents/com.gilburns.patcher.notifier.plist; do
+        [[ -f "$AGENT_PLIST" ]] || continue
+        /bin/launchctl bootstrap "gui/${SESSION_UID}" "$AGENT_PLIST" 2>/dev/null
+    done
 done
 
 exit 0
