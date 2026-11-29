@@ -838,10 +838,13 @@ struct Preferences {
 
     // MARK: - Available Software & PatherMenu UI
 
-    /// When true, a Help (?) button is shown in the menu bar popover header.
-    /// Tapping it displays support contact information. Defaults to true.
+    /// When true, a Help (?) button is shown in the PatcherMenu popover header, the
+    /// Available Software toolbar, and the update dialogs. Tapping it displays support
+    /// contact information.
+    /// Defaults to true, except when no preferences file exists at all: the support
+    /// contact would only be the placeholder values, so the button is hidden.
     var showHelpButton: Bool {
-        prefs["ShowHelpButton"] as? Bool ?? true
+        prefs["ShowHelpButton"] as? Bool ?? !usingBuiltInDefaults
     }
 
     /// When true, the "Download new Updates" option is shown in the Run Now menu.
