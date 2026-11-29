@@ -60,6 +60,7 @@ extension Patcher {
             ) : nil
 
             let labelsAvailable = scanAppsForUpdates { current, total, labelName in
+                PhaseProgress.item(current: current, total: total, label: labelName)
                 dialog?.setProgress(current, of: total, label: .scanningLabel(labelName),
                                     icon: resolveLabelIcon(label: labelName))
             }
@@ -132,6 +133,7 @@ extension Patcher {
             if dialog != nil { Thread.sleep(forTimeInterval: 2.0) }
 
             checkDiscoveredAppsForUpdates { current, total, displayName, labelId in
+                PhaseProgress.item(current: current, total: total, label: labelId, name: displayName)
                 let iconPath: String? = {
                     let fm = FileManager.default
                     let plistURL = AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(labelId).plist")
@@ -249,14 +251,20 @@ extension Patcher {
 
             if dialog != nil { Thread.sleep(forTimeInterval: 2.0) }
 
-            // Download progress shows in the window, within each item.
-            if let dialog {
-                LiveProgress.push { detail in dialog.setItemProgress(detail) }
+            // Download progress shows in the window, within each item, and in the
+            // Activity pane.
+            let reportsProgress = dialog != nil || PhaseProgress.isReporting
+            if reportsProgress {
+                LiveProgress.push { detail in
+                    dialog?.setItemProgress(detail)
+                    PhaseProgress.fraction(detail.fraction)
+                }
             }
-            defer { if dialog != nil { LiveProgress.pop(restoring: nil) } }
+            defer { if reportsProgress { LiveProgress.pop(restoring: nil) } }
 
             downloadAndStageUpdates(bypassBandwidthLimit: bypass, labelFilter: label,
                 onDownloadStart: { current, total, displayName, labelId in
+                    PhaseProgress.item(current: current, total: total, label: labelId, name: displayName)
                     let iconPath: String? = {
                         let fm = FileManager.default
                         let plistURL = AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(labelId).plist")

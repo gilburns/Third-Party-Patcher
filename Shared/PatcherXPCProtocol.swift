@@ -18,9 +18,17 @@ import Foundation
     /// Install a single Installomator label via `patcher ensure <label>`.
     /// - Parameters:
     ///   - label: A valid Installomator label name (e.g. "microsoftword")
-    ///   - reply: Called with (true, "installing") immediately; watch activeLabel via the
-    ///            active_phase.json directory watcher for live progress.
+    ///   - reply: Called with (true, "queued") once the label is in install_queue.json (or
+    ///            was already there); watch install_queue.json and active_phase.json via
+    ///            the Config folder watcher for queue position and live progress.
     func installLabel(_ label: String, reply: @escaping (Bool, String) -> Void)
+
+    /// Remove a label from the install queue before it starts. An install that is
+    /// already running can't be cancelled.
+    /// - Parameters:
+    ///   - label: A label previously passed to `installLabel`.
+    ///   - reply: Called with (true, "removed"), or (false, reason) if it wasn't queued.
+    func cancelQueuedInstall(_ label: String, reply: @escaping (Bool, String) -> Void)
 
     /// Apply or remove a custom Finder icon on an app bundle (requires root — handled by daemon).
     /// - Parameters:

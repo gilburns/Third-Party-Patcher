@@ -60,6 +60,10 @@ Logger.log("patcherscheduler \(AppConstants.patcherVersion) started (pid \(AppCo
 
 let workQueue = DispatchQueue(label: "com.gilburns.patcher.work", qos: .utility)
 
+// Queued self-service installs lived only in the previous process's work queue,
+// so any left in install_queue.json would never run. Start empty.
+InstallQueue.clear()
+
 
 // MARK: - XPC listener
 
