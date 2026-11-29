@@ -153,7 +153,7 @@ struct PowerStatus: Equatable {
 
     /// Charge as a 0–100 percentage. On Apple silicon "Current Capacity" is already a
     /// percentage with "Max Capacity" 100; on Intel both may be in mAh, so divide.
-    private static func percent(of description: [String: Any]) -> Int? {
+    nonisolated private static func percent(of description: [String: Any]) -> Int? {
         guard let current = description[kIOPSCurrentCapacityKey] as? Int,
               let max = description[kIOPSMaxCapacityKey] as? Int, max > 0 else { return nil }
         return Swift.min(100, Swift.max(0, Int((Double(current) / Double(max) * 100).rounded())))

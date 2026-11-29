@@ -7,7 +7,7 @@
 //  never been downloaded on this Mac.
 //
 
-enum DuplicateLabelsSnapshot {
+nonisolated enum DuplicateLabelsSnapshot {
     static let json = #"""
 {
   "schemaVersion": 1,

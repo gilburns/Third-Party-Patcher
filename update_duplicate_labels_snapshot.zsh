@@ -24,7 +24,7 @@ plutil -convert xml1 -o /dev/null "$tmp"   # fails unless the download is valid 
     print -r -- '//  never been downloaded on this Mac.'
     print -r -- '//'
     print -r -- ''
-    print -r -- 'enum DuplicateLabelsSnapshot {'
+    print -r -- 'nonisolated enum DuplicateLabelsSnapshot {'
     print -r -- '    static let json = #"""'
     cat "$tmp"
     print -r -- '"""#'
