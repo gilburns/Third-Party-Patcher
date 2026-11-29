@@ -646,8 +646,11 @@ final class NativeApplyWindow: ApplyPresenter, DeferralPresenter {
 
 // MARK: - Help contents
 
-/// The support and computer details shown by the large window's help button.
-func makeHelp(prefs: Preferences, started: Date) -> DialogSession.Help {
+/// The support and computer details shown by the large window's help button, or nil
+/// (no help button) when ShowHelpButton is false — which it is by default when no
+/// preferences file exists, since the support contact would only be placeholder values.
+func makeHelp(prefs: Preferences, started: Date) -> DialogSession.Help? {
+    guard prefs.showHelpButton else { return nil }
     typealias Row = DialogSession.Help.Row
     var contact: [Row] = []
     let phone   = prefs.supportTeamPhone

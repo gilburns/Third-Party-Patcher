@@ -688,7 +688,7 @@ struct DialogTextTests {
         s.sidePanel = .paragraphs([.updatesWaiting(count: 3), .appsDeferred(names: ["Zoom"], minutes: 60)])
         s.menu = DialogSession.Menu(title: .deferForMenu,
                                     options: [.init(value: "60", label: .duration(minutes: 60))], selected: "60")
-        s.help = makeHelp(prefs: Preferences(), started: Date(timeIntervalSince1970: 1_800_000_000))
+        s.help = makeHelp(prefs: Preferences(testPrefs: [:]), started: Date(timeIntervalSince1970: 1_800_000_000))
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         let decoded = try decoder.decode(DialogSession.self, from: encoder.encode(s))
@@ -947,5 +947,29 @@ struct AvailableSoftwareButtonTests {
 
     @Test func shownWhenOptionalLabelsDefined() {
         #expect(Preferences(testPrefs: ["OptionalLabels": "zoom slack"]).showAvailableSoftwareButton)
+    }
+}
+
+// MARK: - Help button visibility
+
+struct HelpButtonVisibilityTests {
+
+    @Test func hiddenWhenNoPreferencesExist() {
+        let prefs = Preferences(testPrefs: [:], usingBuiltInDefaults: true)
+        #expect(!prefs.showHelpButton)
+        #expect(makeHelp(prefs: prefs, started: Date()) == nil)
+    }
+
+    @Test func shownByDefaultOncePreferencesExist() {
+        let prefs = Preferences(testPrefs: ["LogVerbose": true])
+        #expect(prefs.showHelpButton)
+        #expect(makeHelp(prefs: prefs, started: Date()) != nil)
+    }
+
+    @Test func explicitPreferenceWins() {
+        let off = Preferences(testPrefs: ["ShowHelpButton": false])
+        #expect(!off.showHelpButton)
+        #expect(makeHelp(prefs: off, started: Date()) == nil)
+        #expect(makeHelp(prefs: Preferences(testPrefs: ["ShowHelpButton": true]), started: Date()) != nil)
     }
 }
