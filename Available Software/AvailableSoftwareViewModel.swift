@@ -18,7 +18,67 @@ final class AvailableSoftwareViewModel: ObservableObject {
     @Published var activeStatus: String?
     /// 0…1 while the running download or install reports progress.
     @Published var activeFraction: Double?
-    @Published var queuedLabel: String?
+    /// Item progress for a scan, check, download or apply phase: item `current` of
+    /// `total` (1-based) is under way. nil for self-service installs and phases that
+    /// don't report items.
+    @Published var activeItemProgress: ItemProgress?
+
+    struct ItemProgress: Equatable {
+        let current: Int
+        let total: Int
+        let label: String
+        /// Display name from patcher, when it knows one.
+        let name: String?
+
+        /// Overall progress across the phase, moving within the current item when it
+        /// reports a fraction.
+        func overall(itemFraction: Double?) -> Double {
+            guard total > 0 else { return 0 }
+            let done = Double(max(current - 1, 0)) + min(max(itemFraction ?? 0, 0), 1)
+            return min(done / Double(total), 1)
+        }
+    }
+
+    // MARK: - Install queue
+
+    /// Queued self-service installs and recent outcomes, as recorded by the daemon.
+    @Published private(set) var installQueue = InstallQueue()
+    /// Labels sent to the daemon whose request it hasn't confirmed yet, so their
+    /// buttons switch to "Queued" at once rather than after the round trip.
+    @Published private var pendingRequests: Set<String> = []
+    /// Outcomes at or before this are hidden from the Activity pane. Starts at launch,
+    /// so a new session doesn't list installs from an earlier one.
+    @Published private var outcomesClearedAt = Date()
+
+    /// Labels waiting to install, in the order they will run.
+    var queuedLabels: [String] {
+        var labels = installQueue.queued.map(\.label)
+        for label in pendingRequests.sorted() where !labels.contains(label) && label != installingLabel {
+            labels.append(label)
+        }
+        return labels
+    }
+
+    func isQueued(_ label: String) -> Bool {
+        pendingRequests.contains(label) || installQueue.contains(label)
+    }
+
+    /// The label being installed right now, if the running phase is a self-service install.
+    var installingLabel: String? { activePhase == "install" ? activeLabel : nil }
+
+    /// Installs finished since launch (or since the list was cleared), newest first,
+    /// one per label.
+    var recentOutcomes: [InstallQueue.Outcome] {
+        var seen: Set<String> = []
+        return installQueue.finished.reversed().filter { outcome in
+            outcome.finishedAt > outcomesClearedAt
+                && outcome.label != installingLabel
+                && !isQueued(outcome.label)
+                && seen.insert(outcome.label).inserted
+        }
+    }
+
+    func clearRecentOutcomes() { outcomesClearedAt = Date() }
     
     // MARK: - My Software data
     
@@ -69,7 +129,6 @@ final class AvailableSoftwareViewModel: ObservableObject {
     private var xpcConnection: NSXPCConnection?
     private var configDirWatcher: DispatchSourceFileSystemObject?
     private var configDirFD: Int32 = -1
-    private var wasActive = false       // tracks phase transition for My Software refresh
     private var appliedIconPath: String? // icon path last applied to the Dock/Finder
     private var launchObserver: NSObjectProtocol?
     
@@ -105,48 +164,55 @@ final class AvailableSoftwareViewModel: ObservableObject {
             queue: DispatchQueue.global(qos: .utility)
         )
         source.setEventHandler { [weak self] in
-            Task { @MainActor [weak self] in self?.reloadActivePhase() }
+            Task { @MainActor [weak self] in self?.reloadActivity() }
         }
         source.setCancelHandler { close(fd) }
         source.resume()
         configDirWatcher = source
         
-        reloadActivePhase()
+        reloadActivity()
     }
     
-    private func reloadActivePhase() {
+    /// Re-reads active_phase.json and install_queue.json. Runs on every write in the
+    /// Config folder, including each progress update during an install.
+    private func reloadActivity() {
+        let queue = InstallQueue.load()
+        if queue != installQueue { installQueue = queue }
+
         let url = AppConstants.patcherConfigFolderURL.appendingPathComponent("active_phase.json")
-        guard let data = try? Data(contentsOf: url),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let phase = dict["phase"] as? String
-        else {
-            // No active phase — all activity has stopped; clear any queued state
-            let completedPhase = activePhase
-            let completedLabel = activeLabel
-            activePhase = nil
-            activeLabel = nil
-            activeStatus = nil
-            activeFraction = nil
-            queuedLabel = nil
-            // Refresh My Software data when a patcher phase finishes
-            if wasActive {
-                loadMySoftwareData()
-                if completedPhase == "install", let label = completedLabel {
-                    addInstalledAppToDock(label: label)
-                }
-            }
-            wasActive = false
-            return
-        }
-        wasActive = true
+        let dict = (try? Data(contentsOf: url))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        let phase = dict?["phase"] as? String
+        let label = phase == nil ? nil : dict?["label"] as? String
+
+        // A phase ended if it stopped, or if another took its place: queued installs run
+        // back to back, and the watcher can coalesce the brief gap between them.
+        let previousPhase = activePhase
+        let previousLabel = activeLabel
+        let ended = previousPhase != nil && (phase != previousPhase || label != previousLabel)
+
         activePhase = phase
-        activeLabel = dict["label"] as? String
+        activeLabel = label
         // Worded from PatcherNotifier's Dialogs table in this user's language.
-        activeStatus = DialogText(jsonObject: dict["statusDetail"])?.text
-        activeFraction = (dict["fraction"] as? NSNumber)?.doubleValue
-        // Transition: label moved from queued → actively running
-        if let activeLabel, activeLabel == queuedLabel {
-            queuedLabel = nil
+        activeStatus = phase == nil ? nil : DialogText(jsonObject: dict?["statusDetail"])?.text
+        activeFraction = phase == nil ? nil : (dict?["fraction"] as? NSNumber)?.doubleValue
+        if phase != nil,
+           let current = (dict?["current"] as? NSNumber)?.intValue,
+           let total = (dict?["total"] as? NSNumber)?.intValue,
+           let itemLabel = dict?["itemLabel"] as? String {
+            let progress = ItemProgress(current: current, total: total, label: itemLabel,
+                                        name: dict?["itemName"] as? String)
+            if progress != activeItemProgress { activeItemProgress = progress }
+        } else if activeItemProgress != nil {
+            activeItemProgress = nil
+        }
+
+        if ended {
+            // Refresh My Software data when a patcher phase finishes
+            loadMySoftwareData()
+            if previousPhase == "install", let previousLabel {
+                addInstalledAppToDock(label: previousLabel)
+            }
         }
     }
     
@@ -199,27 +265,52 @@ final class AvailableSoftwareViewModel: ObservableObject {
     
     // MARK: - XPC
     
+    /// Adds `label` to the daemon's install queue. It starts right away if nothing
+    /// else is running, otherwise after the work ahead of it.
     func installLabel(_ label: String) {
-        guard queuedLabel == nil && activeLabel == nil else { return }
-        queuedLabel = label
+        guard !isQueued(label), label != installingLabel else { return }
+        pendingRequests.insert(label)
         
         if xpcConnection == nil { setupXPCConnection() }
         guard let proxy = xpcConnection?.remoteObjectProxyWithErrorHandler({ [weak self] error in
             NSLog("AvailableSoftware XPC error: %@", error.localizedDescription)
             Task { @MainActor [weak self] in
                 self?.xpcConnection = nil
-                self?.queuedLabel = nil
+                self?.pendingRequests.remove(label)
             }
         }) as? PatcherXPCProtocol else {
             NSLog("AvailableSoftware XPC: failed to obtain proxy for installLabel '\(label)'")
-            queuedLabel = nil
+            pendingRequests.remove(label)
             return
         }
         proxy.installLabel(label) { [weak self] success, message in
             NSLog("AvailableSoftware XPC installLabel reply: success=%d message=%@", success, message)
-            if !success {
-                Task { @MainActor [weak self] in self?.queuedLabel = nil }
+            Task { @MainActor [weak self] in
+                // The daemon has written install_queue.json by the time it replies;
+                // read it before dropping the placeholder so the row doesn't flicker.
+                self?.reloadActivity()
+                self?.pendingRequests.remove(label)
             }
+        }
+    }
+
+    /// Removes a queued install before it starts.
+    func cancelQueuedInstall(_ label: String) {
+        if xpcConnection == nil { setupXPCConnection() }
+        guard let proxy = xpcConnection?.remoteObjectProxyWithErrorHandler({ [weak self] error in
+            NSLog("AvailableSoftware XPC error (cancel): %@", error.localizedDescription)
+            Task { @MainActor [weak self] in self?.xpcConnection = nil }
+        }) as? PatcherXPCProtocol else { return }
+        proxy.cancelQueuedInstall(label) { [weak self] success, message in
+            NSLog("AvailableSoftware XPC cancelQueuedInstall reply: success=%d message=%@", success, message)
+            Task { @MainActor [weak self] in self?.reloadActivity() }
+        }
+    }
+
+    /// Removes every queued install that hasn't started yet.
+    func cancelAllQueuedInstalls() {
+        for label in installQueue.queued.map(\.label) {
+            cancelQueuedInstall(label)
         }
     }
     

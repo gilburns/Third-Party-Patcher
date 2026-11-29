@@ -1219,15 +1219,46 @@ struct PatcherScheduler {
         recordSelfServiceInstall(label: label, date: Date())
         writeActivePhase("install", label: label, triggeredBy: "xpc")
         runSubcommand("ensure", args: [label])
-        clearActivePhase()
         // If apply failed the staged file and metadata.json stagedTimestamp remain.
         // Clean them up so patcher doesn't treat this as a pending update on the next cycle.
-        cleanupFailedSelfServiceStage(label)
+        let succeeded = !cleanupFailedSelfServiceStage(label) && selfServiceInstallFound(label)
+        // Outcome first, then clear the phase, so the Activity pane never shows the
+        // install in neither place.
+        InstallQueue.recordOutcome(label: label, succeeded: succeeded)
+        clearActivePhase()
         sendSelfServiceWebhook(label: label, prefs: prefs)
-        Logger.log("✅ Self-service install complete for label '\(label)'")
+        if succeeded {
+            Logger.log("✅ Self-service install complete for label '\(label)'")
+        } else {
+            Logger.log("⚠️ Self-service install for label '\(label)' finished without an installed app.")
+        }
     }
 
-    private func cleanupFailedSelfServiceStage(_ label: String) {
+    /// Whether `patcher ensure` left the label installed. The apply phase records an
+    /// `applied` history event only on success, so one after the `selfServiceInstall`
+    /// event `ensureLabel` wrote before running means this install worked. Failing that,
+    /// a Discovered plist showing the label installed and up to date counts: ensure
+    /// applies nothing when the current version is already there.
+    ///
+    /// (Not `foundInstalls`: pkg labels that install no app bundle, such as golang or
+    /// escrowbuddy, never get one.)
+    private func selfServiceInstallFound(_ label: String) -> Bool {
+        if let events = LabelHistory.load(label: label)?.events,
+           let start = events.lastIndex(where: { $0.type == LabelHistoryEvent.EventType.selfServiceInstall }),
+           events[(start + 1)...].contains(where: { $0.type == LabelHistoryEvent.EventType.applied }) {
+            return true
+        }
+        let url = AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(label).plist")
+        guard let data = try? Data(contentsOf: url),
+              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+        else { return false }
+        let installed = (dict["installedVersion"] as? String).map { !$0.isEmpty } ?? false
+        return installed && dict["updateStatus"] as? String == "upToDate"
+    }
+
+    /// Returns true if the install failed and its staged files were cleaned up.
+    @discardableResult
+    private func cleanupFailedSelfServiceStage(_ label: String) -> Bool {
         let labelCacheURL = StagedCache.labelDirectory(for: label)
         let fm = FileManager.default
 
@@ -1236,7 +1267,7 @@ struct PatcherScheduler {
         guard let data = try? Data(contentsOf: metaURL),
               var meta = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               meta["stagedTimestamp"] != nil
-        else { return }
+        else { return false }
 
         Logger.log("⚠️ Self-service install for '\(label)' failed — cleaning up staged files.")
 
@@ -1269,6 +1300,7 @@ struct PatcherScheduler {
                 Logger.log("❌ Failed to remove discovered plist for '\(label)': \(error)")
             }
         }
+        return true
     }
 
     private func clearActivePhase() {
