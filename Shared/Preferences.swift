@@ -781,11 +781,19 @@ struct Preferences {
 
     /// Icon displayed in the menu bar status item.
     /// Accepts an SF Symbol name (e.g. "gear") or an absolute path to a PNG file
-    /// (starting with / or ~). A template-mode PNG (black art on transparent background)
-    /// adapts automatically to the light/dark menu bar appearance.
+    /// (starting with / or ~). PNGs are drawn as template images by default — only
+    /// the alpha channel is used — so they adapt to the menu bar appearance.
     /// When empty, the built-in default symbol is used. Defaults to "".
     var menuBarIcon: String {
         pref("MenuBarIcon", default: "")
+    }
+
+    /// When true (the default), a custom MenuBarIcon PNG is drawn as a template image:
+    /// its colors are ignored and its shape is tinted to match the menu bar.
+    /// When false, the PNG is drawn in its own colors and does not adapt to the menu
+    /// bar appearance. Has no effect on SF Symbols or the built-in icon.
+    var menuBarIconTemplate: Bool {
+        prefs["MenuBarIconTemplate"] as? Bool ?? true
     }
 
     /// When true, patcherscheduler installs and loads the PatcherMenu LaunchAgent
