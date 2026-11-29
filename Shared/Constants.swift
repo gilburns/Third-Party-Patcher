@@ -7,7 +7,7 @@
 
 import Foundation
 
-struct AppConstants {
+nonisolated struct AppConstants {
     
     static let currentPid: Int32 = ProcessInfo.processInfo.processIdentifier
     static let randomGUID = UUID().uuidString
