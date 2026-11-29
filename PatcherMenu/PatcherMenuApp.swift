@@ -32,36 +32,74 @@ struct PatcherMenuApp: App {
 
 /// Reactive menu bar icon.
 ///
-/// Icon behaviour (controlled by the MenuBarIcon preference):
+/// Icon behaviour (controlled by the MenuBarIcon and MenuBarIconTemplate preferences):
 ///   - Empty      → built-in SF Symbol; switches between two symbols to signal pending state.
-///   - Path       → image file scaled to 16×16; pending state shown as an orange dot badge.
+///   - Path       → PNG scaled to fit 16×16; pending state shown as an orange dot badge.
+///                  Drawn as a template (shape only) unless MenuBarIconTemplate is false.
 ///   - SF Symbol  → named symbol; pending state shown as an orange dot badge.
 ///
-/// All rendering goes through ImageRenderer so the label receives a single pre-composited
-/// NSImage. ZStack and Shape views are unreliable when used directly inside MenuBarExtra labels.
+/// The label always receives a single pre-composited NSImage; ZStack and Shape views are
+/// unreliable when used directly inside MenuBarExtra labels. See MenuBarIconRenderer.
 private struct MenuBarIconView: View {
     @ObservedObject var viewModel: PatcherMenuViewModel
-
-    private var icon: String { viewModel.preferences.menuBarIcon }
-    private var hasPending: Bool { viewModel.hasPendingPatches }
+    // Read so the label re-renders when the menu bar appearance flips; the badged
+    // image resolves its tint color at draw time, and a fresh NSImage forces a redraw.
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Image(nsImage: getMenuIcon())
+        let _ = colorScheme
+        Image(nsImage: MenuBarIconRenderer.image(
+            icon: viewModel.preferences.menuBarIcon,
+            templatePNG: viewModel.preferences.menuBarIconTemplate,
+            hasPending: viewModel.hasPendingPatches))
             .help(viewModel.preferences.appTitle)
     }
+}
 
-    private func getMenuIcon() -> NSImage {
-        let renderer = ImageRenderer(content: iconContent())
-        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
-        let result = renderer.nsImage ?? NSImage()
-        // Symbol-only case has no badge, so template rendering is safe and gives
-        // automatic light/dark adaptation. Badge cases must stay non-template to
-        // preserve the orange color.
-        result.isTemplate = !icon.hasPrefix("/") && !icon.hasPrefix("~")
+/// Builds the menu bar status item image.
+///
+/// A template image adapts to every menu bar appearance (light, dark, wallpaper tint,
+/// inactive display), but AppKit keeps only its alpha channel, so it cannot carry the
+/// orange pending badge. So:
+///   - No badge → a true template image.
+///   - Badge    → a non-template image whose drawing handler tints the glyph with
+///                `labelColor`, resolved against the appearance AppKit is drawing in,
+///                then draws the orange dot on top.
+///   - Full-color PNG (MenuBarIconTemplate = false) → drawn as-is, plus the badge.
+enum MenuBarIconRenderer {
+    static let size = NSSize(width: 16, height: 16)
+    private static let badgeDiameter: CGFloat = 5
+    /// Clear ring cut out of the glyph around the badge so the dot stays legible.
+    private static let badgeGap: CGFloat = 1
+
+    static func image(icon: String, templatePNG: Bool, hasPending: Bool) -> NSImage {
+        let glyph: NSImage
+        var tinted = true
+        var badge = hasPending
+
+        if icon.isEmpty {
+            // Built-in icon signals pending state by switching symbols — no badge.
+            glyph = symbol(statusSymbolName(hasPending: hasPending))
+            badge = false
+        } else if icon.hasPrefix("/") || icon.hasPrefix("~") {
+            let path = (icon as NSString).expandingTildeInPath
+            if let png = NSImage(contentsOfFile: path) {
+                glyph = png
+                tinted = templatePNG
+            } else {
+                glyph = symbol("questionmark.square")
+            }
+        } else {
+            glyph = symbol(icon)
+        }
+
+        let result = compose(glyph: glyph, tinted: tinted, badge: badge)
+        result.isTemplate = tinted && !badge
         return result
     }
 
-    private var statusSymbolName: String {
+    static func statusSymbolName(hasPending: Bool) -> String {
+        // The trianglehead symbols don't render on macOS 15 and earlier.
         if #available(macOS 26, *) {
             return hasPending ? "plus.arrow.trianglehead.clockwise"
                               : "checkmark.arrow.trianglehead.clockwise"
@@ -69,52 +107,48 @@ private struct MenuBarIconView: View {
         return hasPending ? "plus.rectangle" : "checkmark.rectangle"
     }
 
-    @ViewBuilder
-    private func iconContent() -> some View {
-        if icon.isEmpty {
-            // Switch between two symbols to convey pending state — no badge needed.
-            // The trianglehead symbols don't render on macOS 15 and earlier, so use
-            // rectangle variants there.
-            Image(systemName: statusSymbolName)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 16, height: 16)
+    private static func symbol(_ name: String) -> NSImage {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)
+            ?? NSImage(systemSymbolName: "questionmark.square", accessibilityDescription: nil)
+            ?? NSImage(size: size)
+    }
 
-        } else if icon.hasPrefix("/") || icon.hasPrefix("~") {
-            // Custom image file.
-            let path = (icon as NSString).expandingTildeInPath
-            ZStack(alignment: .topTrailing) {
-                if let image = NSImage(contentsOfFile: path) {
-                    Image(nsImage: image)
-                        .resizable()
-                        .scaledToFit()
-                } else {
-                    Image(systemName: "questionmark.square")
-                        .resizable()
-                        .scaledToFit()
-                }
-                if hasPending {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 5, height: 5)
-                }
-            }
-            .frame(width: 16, height: 16)
+    private static func compose(glyph: NSImage, tinted: Bool, badge: Bool) -> NSImage {
+        NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            // Isolate compositing so .sourceIn / .clear only affect this icon,
+            // not whatever is already in the destination.
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
 
-        } else {
-            // Named SF Symbol with optional badge.
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: icon)
-                    .resizable()
-                    .scaledToFit()
-                if hasPending {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 5, height: 5)
-                }
+            glyph.draw(in: aspectFit(glyph.size, in: rect),
+                       from: .zero, operation: .sourceOver, fraction: 1)
+
+            if tinted {
+                // Keep the glyph's alpha, replace its color. labelColor resolves
+                // against NSAppearance.currentDrawing() — the menu bar's appearance.
+                NSColor.labelColor.setFill()
+                rect.fill(using: .sourceIn)
             }
-            .frame(width: 16, height: 16)
+
+            if badge {
+                let dot = NSRect(x: rect.maxX - badgeDiameter, y: rect.maxY - badgeDiameter,
+                                 width: badgeDiameter, height: badgeDiameter)
+                ctx.setBlendMode(.clear)
+                ctx.fillEllipse(in: dot.insetBy(dx: -badgeGap, dy: -badgeGap))
+                ctx.setBlendMode(.normal)
+                ctx.setFillColor(NSColor.systemOrange.cgColor)
+                ctx.fillEllipse(in: dot)
+            }
+
+            ctx.endTransparencyLayer()
+            return true
         }
     }
-}
 
+    private static func aspectFit(_ content: NSSize, in rect: NSRect) -> NSRect {
+        guard content.width > 0, content.height > 0 else { return rect }
+        let scale = min(rect.width / content.width, rect.height / content.height)
+        let w = content.width * scale, h = content.height * scale
+        return NSRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h)
+    }
+}

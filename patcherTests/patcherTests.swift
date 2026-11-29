@@ -973,3 +973,17 @@ struct HelpButtonVisibilityTests {
         #expect(makeHelp(prefs: Preferences(testPrefs: ["ShowHelpButton": true]), started: Date()) != nil)
     }
 }
+
+// MARK: - Menu bar icon template mode
+
+struct MenuBarIconTemplateTests {
+
+    @Test func templateByDefault() {
+        #expect(Preferences(testPrefs: [:], usingBuiltInDefaults: true).menuBarIconTemplate)
+        #expect(Preferences(testPrefs: ["MenuBarIcon": "/tmp/logo.png"]).menuBarIconTemplate)
+    }
+
+    @Test func explicitFalseHonored() {
+        #expect(!Preferences(testPrefs: ["MenuBarIconTemplate": false]).menuBarIconTemplate)
+    }
+}
