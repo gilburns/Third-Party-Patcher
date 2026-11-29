@@ -49,11 +49,21 @@ private struct CachedAsyncImage<Content: View, Placeholder: View>: View {
                 placeholder()
             }
         }
+        // Runs again whenever `url` changes — the Activity pane's row keeps its identity
+        // while the item under way changes — so the image must follow the new URL
+        // rather than keep whatever was loaded first.
         .task(id: url) {
-            guard let url, nsImage == nil else { return }
+            guard let url else { nsImage = nil; return }
+            if let cached = ImageCache.shared.image(for: url) {
+                nsImage = cached
+                return
+            }
+            nsImage = nil
             guard let (data, _) = try? await URLSession.shared.data(from: url),
                   let img = NSImage(data: data) else { return }
             ImageCache.shared.store(img, for: url)
+            // A newer URL replaced this one while it loaded.
+            guard !Task.isCancelled else { return }
             nsImage = img
         }
     }
@@ -141,6 +151,7 @@ struct CatalogView: View {
     enum FilterMode: Hashable {
         case all, installed, notInstalled, category(String)
         case pendingUpdates, pendingDownloads, managedSoftware, updateHistory, about
+        case activity
     }
 
     private var filteredItems: [CatalogViewModel.CatalogItem] {
@@ -352,7 +363,9 @@ struct CatalogView: View {
         }
         .onChange(of: filterMode) { _, _ in selectedItem = nil }
         .onChange(of: vm.activeLabel) { oldLabel, newLabel in
-            if oldLabel != nil && newLabel == nil {
+            // Queued installs run back to back, so the label can change without
+            // passing through nil.
+            if oldLabel != nil && oldLabel != newLabel {
                 Task {
                     await catalog.loadItems(preferences: vm.preferences).value
                     if let selected = selectedItem,
@@ -445,6 +458,13 @@ struct CatalogView: View {
                     sidebarRow(.updateHistory,    label: Text("Software History"),  icon: "clock.arrow.circlepath",  badge: 0)
                     sidebarRow(.about,            label: Text("About"),             icon: "info.circle.fill",        badge: 0)
                 }
+
+                Divider()
+                    .padding(.bottom, -10)
+
+                Section("Activity") {
+                    activityRow
+                }
             }
             .listStyle(.sidebar)
         }
@@ -468,6 +488,42 @@ struct CatalogView: View {
         .badge(badge)
         .listRowBackground(
             filterMode == mode
+                ? RoundedRectangle(cornerRadius: 6)
+                    .fill(Color.accentColor.opacity(0.18))
+                : nil
+        )
+    }
+
+    /// Sidebar row for the Activity pane: a spinner while work runs, and a badge with
+    /// the number of installs running or waiting.
+    private var activityRow: some View {
+        let count = vm.queuedLabels.count + (vm.installingLabel == nil ? 0 : 1)
+        return Button {
+            filterMode = .activity
+            selectedItem = nil
+            selectedStagedPatch = nil
+            selectedManagedApp = nil
+            selectedHistoryLabel = nil
+        } label: {
+            Label {
+                Text("Installs & Tasks", comment: "Sidebar row under Activity: installs and background work that are running, waiting, or recently finished.")
+            } icon: {
+                if vm.activePhase != nil {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.7)
+                        .frame(width: 16, height: 16)
+                } else {
+                    Image(systemName: "clock")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .badge(count)
+        .listRowBackground(
+            filterMode == .activity
                 ? RoundedRectangle(cornerRadius: 6)
                     .fill(Color.accentColor.opacity(0.18))
                 : nil
@@ -520,6 +576,9 @@ struct CatalogView: View {
                 }
             case .about:
                 AboutPanelView(catalog: catalog)
+                    .environmentObject(vm)
+            case .activity:
+                ActivityView(catalog: catalog)
                     .environmentObject(vm)
             default:
                 // Catalog modes: all, installed, notInstalled, category
@@ -714,9 +773,8 @@ private struct CatalogGridItem: View {
     let onSelect: () -> Void
     @EnvironmentObject var vm: AvailableSoftwareViewModel
 
-    private var isInstalling: Bool { vm.activeLabel == item.id }
-    private var isQueued: Bool     { vm.queuedLabel == item.id }
-    private var anyActive: Bool    { vm.activeLabel != nil }
+    private var isInstalling: Bool { vm.installingLabel == item.id }
+    private var isQueued: Bool     { vm.isQueued(item.id) }
 
     var body: some View {
         CatalogTile(height: 110, minHeight: 82, onSelect: { onSelect() }) {
@@ -786,7 +844,7 @@ private struct CatalogGridItem: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
             .foregroundStyle(.blue, .blue)
-            .disabled(anyActive || item.installedVersion != nil)
+            .disabled(item.installedVersion != nil)
         }
     }
 }
@@ -798,9 +856,8 @@ private struct ItemDetailView: View {
     let onBack: () -> Void
     @EnvironmentObject var vm: AvailableSoftwareViewModel
 
-    private var isInstalling: Bool { vm.activeLabel == item.id }
-    private var isQueued: Bool     { vm.queuedLabel == item.id }
-    private var anyActive: Bool    { vm.activeLabel != nil }
+    private var isInstalling: Bool { vm.installingLabel == item.id }
+    private var isQueued: Bool     { vm.isQueued(item.id) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1058,7 +1115,7 @@ private struct ItemDetailView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(anyActive || item.installedVersion != nil)
+            .disabled(item.installedVersion != nil)
             .keyboardShortcut(.init("i", modifiers: [.command]))
         }
     }
@@ -1743,6 +1800,244 @@ private struct UpdateHistoryList: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Activity pane
+
+/// What the daemon is doing now, the installs waiting behind it, and the ones that
+/// finished this session. Fed by active_phase.json and install_queue.json.
+private struct ActivityView: View {
+    @ObservedObject var catalog: CatalogViewModel
+    @EnvironmentObject var vm: AvailableSoftwareViewModel
+
+    private func catalogItem(_ label: String) -> CatalogViewModel.CatalogItem? {
+        catalog.items.first { $0.id == label }
+    }
+
+    private func displayName(_ label: String) -> String {
+        catalogItem(label)?.displayName ?? resolveDisplayName(for: label)
+    }
+
+    /// Background phases, named for the user. Self-service installs show the app instead.
+    private func phaseDescription(_ phase: String) -> String {
+        switch phase {
+        case "scan":
+            return String(localized: "Scanning for installed apps", comment: "Activity pane: the full discovery scan is running.")
+        case "lightScan":
+            return String(localized: "Checking installed app versions", comment: "Activity pane: a quick rescan of known apps is running.")
+        case "check":
+            return String(localized: "Checking for updates", comment: "Activity pane: the update check is running.")
+        case "stage":
+            return String(localized: "Downloading updates", comment: "Activity pane: updates are being downloaded.")
+        case "apply", "applyQuiet":
+            return String(localized: "Installing updates", comment: "Activity pane: downloaded updates are being installed.")
+        case "metadata":
+            return String(localized: "Downloading app information", comment: "Activity pane: app catalog details are being downloaded.")
+        default:
+            return String(localized: "Working…", comment: "Activity pane: an unnamed background task is running.")
+        }
+    }
+
+    var body: some View {
+        let queued = vm.queuedLabels
+        let outcomes = vm.recentOutcomes
+        if vm.activePhase == nil && queued.isEmpty && outcomes.isEmpty {
+            VStack(spacing: 12) {
+                Image(systemName: "checkmark.circle").font(.system(size: 36)).foregroundStyle(.tertiary)
+                Text("Nothing Running").font(.headline)
+                Text("Installs you request, and the updates Patcher runs in the background, appear here while they wait and run.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 360)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(40)
+        } else {
+            // A ScrollView of stacks rather than a List: List on macOS caches row
+            // heights, so a row whose layout changed in place (check → install, one
+            // install → the next) kept its old height and clipped.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if let phase = vm.activePhase {
+                        section(Text("Now")) {
+                            currentRow(phase: phase, hasQueue: !queued.isEmpty)
+                        }
+                    }
+                    if !queued.isEmpty {
+                        section(Text("Up Next"),
+                                action: Text("Remove All", comment: "Button: remove every install that hasn't started yet."),
+                                enabled: !vm.installQueue.queued.isEmpty,
+                                perform: { vm.cancelAllQueuedInstalls() }) {
+                            ForEach(Array(queued.enumerated()), id: \.element) { index, label in
+                                if index > 0 { Divider() }
+                                queuedRow(label, position: index + 1)
+                            }
+                        }
+                    }
+                    if !outcomes.isEmpty {
+                        section(Text("Finished"),
+                                action: Text("Clear", comment: "Button: clear the list of finished installs."),
+                                enabled: true,
+                                perform: { vm.clearRecentOutcomes() }) {
+                            ForEach(Array(outcomes.enumerated()), id: \.element.label) { index, outcome in
+                                if index > 0 { Divider() }
+                                outcomeRow(outcome)
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    // MARK: Rows
+
+    @ViewBuilder
+    private func currentRow(phase: String, hasQueue: Bool) -> some View {
+        if phase == "install", let label = vm.activeLabel {
+            HStack(spacing: 12) {
+                appIcon(label)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(displayName(label)).font(.subheadline).fontWeight(.medium)
+                    if let fraction = vm.activeFraction {
+                        ProgressView(value: min(max(fraction, 0), 1))
+                            .progressViewStyle(.linear)
+                    } else {
+                        ProgressView().progressViewStyle(.linear)
+                    }
+                    Text(vm.activeStatus ?? String(localized: "Installing…"))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.vertical, 2)
+        } else {
+            let item = vm.activeItemProgress
+            HStack(spacing: 12) {
+                if let item {
+                    appIcon(item.label)
+                } else {
+                    Image(systemName: "gearshape.2")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(phaseDescription(phase)).font(.subheadline).fontWeight(.medium)
+                    if let item {
+                        ProgressView(value: item.overall(itemFraction: vm.activeFraction))
+                            .progressViewStyle(.linear)
+                        HStack(spacing: 6) {
+                            Text(verbatim: item.name ?? displayName(item.label))
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                            Text("\(item.current) of \(item.total)",
+                                 comment: "Activity pane: position in a scan, check, download or install run. First %lld = this item, second = all items.")
+                                .monospacedDigit()
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ProgressView().progressViewStyle(.linear)
+                    }
+                    if hasQueue {
+                        Text("Queued installs start when this finishes.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func queuedRow(_ label: String, position: Int) -> some View {
+        // Not yet confirmed by the daemon, so there is nothing to remove yet.
+        let confirmed = vm.installQueue.contains(label)
+        return HStack(spacing: 12) {
+            appIcon(label)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(displayName(label)).font(.subheadline).fontWeight(.medium)
+                Text("Waiting · \(position) in line",
+                     comment: "Activity pane: a queued install. %lld = its position in the queue (1 runs next).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button { vm.cancelQueuedInstall(label) } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(!confirmed)
+            .help(Text("Remove from queue", comment: "Tooltip: remove this install from the queue before it starts."))
+            .accessibilityLabel(Text("Remove from queue"))
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func outcomeRow(_ outcome: InstallQueue.Outcome) -> some View {
+        HStack(spacing: 12) {
+            appIcon(outcome.label)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(displayName(outcome.label)).font(.subheadline).fontWeight(.medium)
+                if outcome.succeeded {
+                    Label("Installed", systemImage: "checkmark.circle.fill")
+                        .font(.caption).foregroundStyle(.green)
+                } else {
+                    Label {
+                        Text("Couldn't install", comment: "Activity pane: a queued install finished without installing the app.")
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                    }
+                    .font(.caption).foregroundStyle(.orange)
+                }
+            }
+            Spacer()
+            Text(outcome.finishedAt, format: .relative(presentation: .named))
+                .font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    // MARK: Pieces
+
+    /// A titled group of rows on a rounded background, with an optional trailing
+    /// header button.
+    private func section<Rows: View>(_ title: Text,
+                                     action: Text? = nil,
+                                     enabled: Bool = true,
+                                     perform: @escaping () -> Void = {},
+                                     @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                title.font(.headline)
+                Spacer()
+                if let action {
+                    Button(action: perform) { action }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .disabled(!enabled)
+                }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                rows()
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.secondary.opacity(0.06))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    private func appIcon(_ label: String) -> some View {
+        CachedAsyncImage(url: catalogItem(label)?.iconURL) { img in
+            img.resizable().scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        } placeholder: {
+            Image(nsImage: genericAppIcon()).resizable().scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .frame(width: 32, height: 32)
     }
 }
 

@@ -118,10 +118,31 @@ final class PatcherXPCHandler: NSObject, PatcherXPCProtocol {
             reply(false, "Invalid label name: '\(label)'")
             return
         }
-        Logger.log("▶️ XPC: self-service install for label '\(safe)' requested.")
-        reply(true, "Installing '\(safe)'.")
+        guard InstallQueue.enqueue(safe) else {
+            Logger.log("ℹ️ XPC: self-service install for '\(safe)' is already queued — ignoring duplicate.")
+            reply(true, "'\(safe)' is already queued.")
+            return
+        }
+        Logger.log("▶️ XPC: self-service install for label '\(safe)' requested — queued.")
+        reply(true, "Queued '\(safe)'.")
         workQueue.async {
+            // Removing the label marks it as started; if it's already gone, the
+            // request was cancelled while it waited.
+            guard InstallQueue.remove(safe) else {
+                Logger.log("ℹ️ Self-service install for '\(safe)' was cancelled before it started.")
+                return
+            }
             PatcherScheduler(prefs: Preferences()).ensureLabel(safe)
+        }
+    }
+
+    func cancelQueuedInstall(_ label: String, reply: @escaping (Bool, String) -> Void) {
+        let safe = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if InstallQueue.remove(safe) {
+            Logger.log("ℹ️ XPC: queued self-service install for '\(safe)' cancelled.")
+            reply(true, "Removed '\(safe)' from the queue.")
+        } else {
+            reply(false, "'\(safe)' is not queued.")
         }
     }
 

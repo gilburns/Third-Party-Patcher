@@ -2175,12 +2175,21 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
             }
 
             dialog?.setInProgress(item: dialogItem, current: currentItemIndex, total: dialogItems.count)
-            // Install progress reports go to this item's row until the install ends. nil when
-            // there's no window; otherwise the handler pushed over (itself nil when none was).
-            let previousProgress = dialog.map { dialog in
-                LiveProgress.push { detail in
+            PhaseProgress.item(current: currentItemIndex, total: max(dialogItems.count, currentItemIndex),
+                               label: label, name: dialogItem.displayName)
+            // Install progress reports go to this item's row, and to the Activity pane,
+            // until the install ends. nil when neither is listening; otherwise the handler
+            // pushed over (itself nil when none was).
+            let previousProgress: LiveProgress.Handler??
+            if let dialog {
+                previousProgress = LiveProgress.push { detail in
                     dialog.setItemProgress(item: dialogItem, detail: detail)
+                    PhaseProgress.fraction(detail.fraction)
                 }
+            } else if PhaseProgress.isReporting {
+                previousProgress = LiveProgress.push { detail in PhaseProgress.fraction(detail.fraction) }
+            } else {
+                previousProgress = nil
             }
             Logger.log("📦 Installing: \(label) v\(appNewVersion) (\(type))")
             Logger.log("   File: \(stagedFileURL.lastPathComponent)")
@@ -4660,6 +4669,90 @@ func writeEnsureStatus(_ status: DialogText, fraction: Double? = nil) {
     dict["fraction"] = fraction
     if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]) {
         try? data.write(to: url, options: .atomic)
+    }
+}
+
+// MARK: - Phase progress
+
+/// Per-item progress for a scheduler phase (scan, check, stage, apply), written into
+/// `active_phase.json` for Available Software's Activity pane. Unlike the progress
+/// window, it's reported on every run, scheduled or on demand.
+///
+/// Only an existing file is updated: the scheduler writes it before launching patcher
+/// and removes it after, so a patcher run from the command line leaves nothing behind.
+/// Self-service installs (`phase` = "install") keep their own status
+/// (`writeEnsureStatus`), so this stays out of the apply step inside `patcher ensure`.
+///
+/// Writes are throttled — a full scan reports 1,000+ labels, and each write wakes the
+/// app's Config folder watcher — with a trailing write so a slow item still shows up.
+enum PhaseProgress {
+
+    /// Whether this process is running a scheduler phase that takes item progress.
+    /// Settled once: the scheduler writes the phase before launching patcher.
+    static let isReporting: Bool = {
+        guard let dict = readActivePhase(), let phase = dict["phase"] as? String else { return false }
+        return phase != "install"
+    }()
+
+    private static let lock = NSLock()
+    private static var lastWrite = Date.distantPast
+    private static var pending: [String: Any]?
+    private static var flushScheduled = false
+    private static let minInterval: TimeInterval = 0.25
+
+    private static var url: URL {
+        AppConstants.patcherConfigFolderURL.appendingPathComponent("active_phase.json")
+    }
+
+    /// Item `current` of `total` (1-based) has started. `name` is the display name
+    /// when known; the app falls back to the catalog's name for `label`.
+    static func item(current: Int, total: Int, label: String, name: String? = nil) {
+        guard isReporting else { return }
+        var fields: [String: Any] = ["current": current, "total": total, "itemLabel": label,
+                                     "fraction": NSNull()]
+        fields["itemName"] = name ?? NSNull()
+        // The first and last items always land; those in between are throttled.
+        submit(fields, force: current <= 1 || current >= total)
+    }
+
+    /// How far the current item is along (0…1), or nil for a spinner.
+    static func fraction(_ fraction: Double?) {
+        guard isReporting else { return }
+        submit(["fraction": fraction ?? NSNull()], force: false)
+    }
+
+    private static func submit(_ fields: [String: Any], force: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        pending = (pending ?? [:]).merging(fields) { _, new in new }
+        let wait = minInterval - Date().timeIntervalSince(lastWrite)
+        if force || wait <= 0 {
+            flushLocked()
+        } else if !flushScheduled {
+            flushScheduled = true
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + wait) {
+                lock.lock(); defer { lock.unlock() }
+                flushScheduled = false
+                flushLocked()
+            }
+        }
+    }
+
+    private static func flushLocked() {
+        guard let fields = pending else { return }
+        pending = nil
+        lastWrite = Date()
+        guard var dict = readActivePhase() else { return }
+        for (key, value) in fields {
+            if value is NSNull { dict.removeValue(forKey: key) } else { dict[key] = value }
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private static func readActivePhase() -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 }
 
