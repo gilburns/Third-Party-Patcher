@@ -1299,10 +1299,12 @@ func processScriptData(_ jsonDict: [String: Any], forceInstall: Bool = false, by
             break   // only assigned above
         case .upToDate:
             Logger.log("👍 Up to date: \(installedVersion)")
-            discardSupersededStagedUpdate(label: label, installedVersion: installedVersion)
+            discardSupersededStagedUpdate(label: label, installedVersion: installedVersion,
+                                          usesCustomVersion: !appCustomVersion.isEmpty)
         case .wouldDowngrade:
             Logger.log("⏬ Skipping \(label) — available \(appNewVersion) is older than installed \(installedVersion)")
-            discardSupersededStagedUpdate(label: label, installedVersion: installedVersion)
+            discardSupersededStagedUpdate(label: label, installedVersion: installedVersion,
+                                          usesCustomVersion: !appCustomVersion.isEmpty)
         case .unknown:
             Logger.log("❓ Update status unknown — no latest version info available")
         }
@@ -3303,6 +3305,23 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
             let appName          = plist["appName"]           as? String
             let name             = plist["name"]              as? String
             let expectedLabel    = appNewVersion.isEmpty ? "unknown" : appNewVersion
+
+            // A label with an appCustomVersion function reports the installed version in its
+            // own scheme (e.g. foxitpdfreader trims CFBundleShortVersionString to 3 components),
+            // and appNewVersion is written to match it. The raw bundle version of the download
+            // is not comparable to either — 2026.2.1.72098 sorts after 2026.2.1, so trusting it
+            // staged an "update" that never stopped being newer than installed. Trust the label.
+            let usesCustomVersion = !((plist["appCustomVersion"] as? String) ?? "").isEmpty
+            if usesCustomVersion && !appNewVersion.isEmpty {
+                Logger.log("ℹ️ \(label) resolves its installed version with appCustomVersion — staging with script-reported version \(appNewVersion) (downloaded file version not compared)")
+                cleanLabelCache(labelCacheURL, keeping: fileName)
+                writeCacheMetadata(label: label, appNewVersion: appNewVersion, downloadURL: downloadURLString, timestamp: iso.string(from: Date()))
+                recordStaged(label: label, availableVersion: appNewVersion, downloadURL: downloadURLString,
+                             stagedFilePath: labelCacheURL.appendingPathComponent(fileName).path, date: Date())
+                stagedCount += 1
+                continue
+            }
+
             Logger.log("🔍 Verifying downloaded version for \(label) (expected: \(expectedLabel), installed: \(installedVersion.isEmpty ? "unknown" : installedVersion))…")
 
             if let downloadedVersion = extractVersionFromDownloadedApp(
@@ -4357,8 +4376,11 @@ private func extractVersionFromFullyExpandedPkg(pkgPath: String, appName: String
 ///
 /// Includes a safety check: if the staged version is somehow newer than the installed
 /// version (unusual but theoretically possible if the label script reports a different
-/// version than what was staged), the staged update is left intact.
-private func discardSupersededStagedUpdate(label: String, installedVersion: String) {
+/// version than what was staged), the staged update is left intact. The check is skipped for
+/// labels that resolve their installed version with `appCustomVersion`: that version is in the
+/// label's own scheme, so a staged version recorded from the download's bundle (before such
+/// labels were staged with the script-reported version) is not comparable and must not pin it.
+private func discardSupersededStagedUpdate(label: String, installedVersion: String, usesCustomVersion: Bool = false) {
     let labelCacheURL = StagedCache.labelDirectory(for: label)
     let metaURL       = labelCacheURL.appendingPathComponent(StagedCache.metadataFileName)
     let fm            = FileManager.default
@@ -4368,7 +4390,7 @@ private func discardSupersededStagedUpdate(label: String, installedVersion: Stri
 
     let stagedVersion = StagedCache.metadata(in: labelCacheURL)?["appNewVersion"] as? String ?? ""
 
-    if !stagedVersion.isEmpty,
+    if !usesCustomVersion, !stagedVersion.isEmpty,
        installedVersion.compare(stagedVersion, options: .numeric) == .orderedAscending {
         Logger.log("ℹ️ Staged \(stagedVersion) is newer than installed \(installedVersion) for '\(label)' — keeping staged update.")
         return
