@@ -158,6 +158,13 @@ struct Preferences {
     var ignoreManagedApps: Bool {
         prefs["IgnoreManagedApps"] as? Bool ?? true
     }
+
+    /// When true, the scheduler checks the `thirdpartypatcher` label on the check interval
+    /// and installs a newer Third Party Patcher through the self-update handoff.
+    /// Default false: deployments that push the pkg from MDM keep control of the version.
+    var selfUpdateEnabled: Bool {
+        prefs["SelfUpdateEnabled"] as? Bool ?? false
+    }
     
     /// Space-separated list of label name patterns to ignore during a scan.
     /// Supports `*` and `?` wildcards (e.g. `"google* microsoft*"`).
@@ -215,9 +222,12 @@ struct Preferences {
 
     /// Space-separated list of label name patterns that are required.
     /// Does NOT Support `*` and `?` wildcards (e.g. `"google* microsoft*"`).
+    /// Third Party Patcher's own label is dropped: requiring it would override its
+    /// self-protection ignore and install it in-process (see SelfUpdate).
     var requiredLabels: [String] {
         guard let value = prefs["RequiredLabels"] as? String else { return [] }
-        return value.split(separator: " ").map(String.init).filter { !$0.isEmpty }
+        return value.split(separator: " ").map(String.init)
+            .filter { !$0.isEmpty && $0 != SelfUpdate.label }
     }
 
     /// Space-separated list of Installomator label names approved for self-service

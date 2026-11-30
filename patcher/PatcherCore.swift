@@ -15,6 +15,11 @@ import IOKit.pwr_mgt
 /// the flag is seen.
 nonisolated(unsafe) var shutdownRequested = false
 
+/// Labels whose package runInstaller refused because it installs Third Party Patcher
+/// itself (see packageInstallsSelf). The apply loop marks that version broken at once
+/// instead of counting toward the failure threshold. Apply runs on one thread.
+nonisolated(unsafe) var refusedSelfPackageLabels: Set<String> = []
+
 // MARK: - Idle Sleep Prevention
 
 /// Holds a PreventUserIdleSystemSleep power assertion until released.
@@ -1779,6 +1784,9 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
         var labelDirs = try fileManager.contentsOfDirectory(at: cacheBaseURL, includingPropertiesForKeys: [.isDirectoryKey])
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            // Never install our own pkg in-process: its preinstall stops the scheduler,
+            // and launchd kills this patcher with it. Self-update hands it off instead.
+            .filter { $0.lastPathComponent != SelfUpdate.label }
         if let labelFilter {
             labelDirs = labelDirs.filter { $0.lastPathComponent == labelFilter }
         }
@@ -2342,6 +2350,14 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                 dialog?.setFailed(item: dialogItem)
                 Logger.log("❌ Failed to install \(label)")
                 failedCount += 1
+                if refusedSelfPackageLabels.contains(label) {
+                    // Retrying can't help: drop the download and don't re-stage this version.
+                    Logger.log("🚫 \(label) v\(appNewVersion) marked broken — staged file deleted, will not be re-staged")
+                    try? fileManager.removeItem(at: stagedFileURL)
+                    applyBrokenVersions[label] = appNewVersion
+                    applyFailedAttempts.removeValue(forKey: label)
+                    continue
+                }
                 let attempts = (applyFailedAttempts[label] ?? 0) + 1
                 applyFailedAttempts[label] = attempts
                 Logger.log("   Apply failure count for \(label): \(attempts)/\(applyFailThreshold)")
@@ -2851,6 +2867,14 @@ private func clearQuarantineIfPresent(at path: String, label: String) {
 
 /// Runs /usr/sbin/installer to install a .pkg to the root volume.
 private func runInstaller(pkgPath: String, label: String) -> Bool {
+    // Every in-process pkg install passes through here. Our own pkg's preinstall stops the
+    // scheduler, and launchd would kill this patcher mid-install — whatever the label is
+    // named. Only self-update (SelfUpdateEnabled, the 'thirdpartypatcher' label) installs it.
+    if packageInstallsSelf(pkgPath: pkgPath) {
+        Logger.log("🚫 \(label): package installs Third Party Patcher itself (\(SelfUpdate.packageID)) — not installing. Use SelfUpdateEnabled to update Third Party Patcher.")
+        refusedSelfPackageLabels.insert(label)
+        return false
+    }
     Logger.log("📦 Running installer for \(label)...")
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/sbin/installer")
@@ -3416,7 +3440,7 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
     }
 }
 
-private enum DownloadResult {
+enum DownloadResult {
     case success
     /// Server answered with a non-2xx status (after redirects); no file is left behind.
     case httpError(Int)
@@ -3457,7 +3481,7 @@ private final class HTTPSRedirectUpgrader: NSObject, URLSessionTaskDelegate {
 private let httpsOnlySession = URLSession(configuration: .default,
                                           delegate: HTTPSRedirectUpgrader(), delegateQueue: nil)
 
-private func downloadFile(from requestedURL: URL, to destination: URL, bandwidthLimit: String? = nil, curlOptions: String? = nil) -> DownloadResult {
+func downloadFile(from requestedURL: URL, to destination: URL, bandwidthLimit: String? = nil, curlOptions: String? = nil) -> DownloadResult {
     // Remove any stale file at the destination before downloading
     try? FileManager.default.removeItem(at: destination)
 
@@ -3757,7 +3781,7 @@ private func parseContentDispositionFilename(_ disposition: String) -> String? {
 }
 
 
-private func verifyTeamID(downloadedFilePath: String, type: String, expectedTeamID: String, label: String) -> Bool {
+func verifyTeamID(downloadedFilePath: String, type: String, expectedTeamID: String, label: String) -> Bool {
     let tempDir = AppConstants.patcherTempFolderURL.appendingPathComponent("verify_\(label)_\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -4199,7 +4223,7 @@ private func extractVersionFromDownloadedApp(filePath: String, type fileType: St
 
 
 /// Expands a .pkg file with pkgutil and extracts the version from its Distribution or PackageInfo XML.
-private func extractVersionFromExpandedPkg(pkgPath: String, packageID: String?, versionKey: String?, label: String) -> String? {
+func extractVersionFromExpandedPkg(pkgPath: String, packageID: String?, versionKey: String?, label: String) -> String? {
     let expandDir = AppConstants.patcherTempFolderURL
         .appendingPathComponent("pkg-expand-\(UUID().uuidString)")
         .path
