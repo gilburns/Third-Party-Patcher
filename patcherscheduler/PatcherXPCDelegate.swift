@@ -118,6 +118,12 @@ final class PatcherXPCHandler: NSObject, PatcherXPCProtocol {
             reply(false, "Invalid label name: '\(label)'")
             return
         }
+        // Installing our own pkg in-process would stop this daemon mid-install.
+        guard safe != SelfUpdate.label else {
+            Logger.log("⏭️ XPC: self-service install of '\(safe)' refused — Third Party Patcher updates itself through self-update.")
+            reply(false, "Third Party Patcher can't be installed from the catalog.")
+            return
+        }
         guard InstallQueue.enqueue(safe) else {
             Logger.log("ℹ️ XPC: self-service install for '\(safe)' is already queued — ignoring duplicate.")
             reply(true, "'\(safe)' is already queued.")

@@ -20,6 +20,11 @@ struct PatcherScheduler {
 
     func runCycle() {
 
+        // 0. Self-update reconcile: record a finished handoff and clean up after it.
+        //    Local-only, so it runs before every other check. True while the helper is
+        //    still installing, so no second self-update starts.
+        let selfUpdateInProgress = SelfUpdate.reconcile(now: Date())
+
         // 1. One-time initial deployment delay. Evaluated first so the delay is
         //    recorded in scheduler state before the menu bar app reads it.
         let delayElapsed = initialDeploymentDelayElapsed()
@@ -123,13 +128,18 @@ struct PatcherScheduler {
         }
         let stageRuns = (stageDue || stageCatchUpNeeded) && !blocked(.stage, "Stage")
 
+        // Self-update downloads a pkg, so it follows the stage battery / metered rules.
+        let selfUpdateDue = prefs.selfUpdateEnabled && !selfUpdateInProgress
+                            && shouldRunSelfUpdate(state: state, now: now)
+                            && !blocked(.stage, "Self-update")
+
         // ── Internet connectivity check ───────────────────────────────────────
         // Performed once, only when at least one phase requires the network.
         // Verifies real internet access AND rules out captive-portal situations
         // by confirming the response body from captive.apple.com says "Success".
         // apply is intentionally excluded — it runs from already-staged files.
         // lightScan is included because scanSingleLabel (called on hits) needs the network.
-        let networkPhaseDue = scanDue || lightScanDue || checkDue || gitHubRetryDue || stageRuns || metadataDue
+        let networkPhaseDue = scanDue || lightScanDue || checkDue || gitHubRetryDue || stageRuns || metadataDue || selfUpdateDue
         let networkOK: Bool
         if networkPhaseDue {
             networkOK = isInternetAvailable()
@@ -358,7 +368,41 @@ struct PatcherScheduler {
             dirty = true
         }
 
+        // ── Self-update ───────────────────────────────────────────────────────
+        // Last, after state is saved: a handoff installs the pkg from a separate launchd
+        // job, and the pkg's preinstall stops this daemon partway through. Nothing may be
+        // left running or unsaved when that happens. The timer is set even when the check
+        // fails, so a failing self-update retries on the check interval, not every cycle.
+        let selfUpdateRuns = selfUpdateDue && networkOK
+        if selfUpdateRuns {
+            state.lastSelfUpdateCheckDate = now
+            dirty = true
+        }
+
         if dirty { state.save() }
+
+        if selfUpdateRuns {
+            let status = runSubcommandStatus("selfUpdate", okStatuses: [SelfUpdateExit.handedOff.rawValue,
+                                                                         SelfUpdateExit.inProgress.rawValue])
+            if status == SelfUpdateExit.handedOff.rawValue {
+                Logger.log("🚀 Self-update handed off — the scheduler will be restarted by the installer.")
+            }
+        }
+    }
+
+    func shouldRunSelfUpdate(state: SchedulerState, now: Date) -> Bool {
+        guard let last = state.lastSelfUpdateCheckDate else {
+            Logger.log("ℹ️ Self-update: never checked — scheduling now.")
+            return true
+        }
+        let intervalHours = prefs.checkIntervalHours
+        let hoursSince = Int(now.timeIntervalSince(last) / 3600)
+        if hoursSince >= intervalHours {
+            Logger.log("ℹ️ Self-update: due (\(hoursSince)h since last, interval \(intervalHours)h).")
+            return true
+        }
+        Logger.verbose("ℹ️ Self-update: not due (\(hoursSince)/\(intervalHours)h since last check).")
+        return false
     }
 
 
@@ -812,7 +856,9 @@ struct PatcherScheduler {
     }
 
     /// Runs a patcher subcommand and returns its exit status (-1 if it couldn't be launched).
-    private func runSubcommandStatus(_ subcommand: String, args: [String] = []) -> Int32 {
+    /// `okStatuses` are nonzero exits that mean an expected outcome, not a failure — logged
+    /// without the ❌ so they don't read as errors.
+    private func runSubcommandStatus(_ subcommand: String, args: [String] = [], okStatuses: Set<Int32> = []) -> Int32 {
         let fullArgs = ([subcommand] + args).joined(separator: " ")
         Logger.log("▶️ Running: patcher \(fullArgs)")
         let process = Process()
@@ -824,7 +870,13 @@ struct PatcherScheduler {
             process.waitUntilExit()
             activeChildProcess = nil
             let status = process.terminationStatus
-            Logger.log(status == 0 ? "✅ patcher \(fullArgs) completed" : "❌ patcher \(fullArgs) exited \(status)")
+            if status == 0 {
+                Logger.log("✅ patcher \(fullArgs) completed")
+            } else if okStatuses.contains(status) {
+                Logger.log("✅ patcher \(fullArgs) completed (exit \(status))")
+            } else {
+                Logger.log("❌ patcher \(fullArgs) exited \(status)")
+            }
             return status
         } catch {
             activeChildProcess = nil
@@ -947,7 +999,19 @@ struct PatcherScheduler {
 
         if enabled {
             let current = NSDictionary(contentsOf: plistURL)
-            if let current, current.isEqual(to: plist) { return }
+            if let current, current.isEqual(to: plist) {
+                // The plist is current, but the agent may still be unloaded: a pkg whose
+                // preinstall ran and whose postinstall didn't (failed install, failed
+                // self-update) leaves agents booted out. Load it wherever it's missing.
+                guard let label = plist["Label"] as? String else { return }
+                for uid in guiSessionUIDs where runLaunchctl(["print", "gui/\(uid)/\(label)"]) != 0 {
+                    let rc = runLaunchctl(["bootstrap", "gui/\(uid)", plistURL.path])
+                    Logger.log(rc == 0 || rc == 36
+                        ? "✅ \(name) LaunchAgent was not loaded for uid \(uid) — reloaded."
+                        : "⚠️ \(name) LaunchAgent was not loaded for uid \(uid); bootstrap exited \(rc).")
+                }
+                return
+            }
             guard FileManager.default.fileExists(atPath: binaryURL.path) else {
                 Logger.log("⚠️ \(name) binary not found at \(binaryURL.path) — skipping LaunchAgent install.")
                 return

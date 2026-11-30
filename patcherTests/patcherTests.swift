@@ -987,3 +987,176 @@ struct MenuBarIconTemplateTests {
         #expect(!Preferences(testPrefs: ["MenuBarIconTemplate": false]).menuBarIconTemplate)
     }
 }
+
+// MARK: - Self-update handoff
+
+struct SelfUpdateTests {
+
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func request(age: TimeInterval) -> SelfUpdate.Request {
+        SelfUpdate.Request(pkgPath: "/tmp/x.pkg", fromVersion: "1.9.9", toVersion: "2.0.0",
+                           requestedAt: now.addingTimeInterval(-age), handoffPID: 123)
+    }
+
+    private let result = SelfUpdate.Result(succeeded: true, installerExitStatus: 0, installedVersion: "2.0.0",
+                                           schedulerReloaded: false, finishedAt: Date(timeIntervalSince1970: 1_800_000_000),
+                                           message: "installed")
+
+    @Test func noFolderMeansNothingToDo() {
+        #expect(SelfUpdate.reconcileAction(folderExists: false, request: nil, result: nil,
+                                           helperRunning: false, now: now) == .none)
+    }
+
+    @Test func resultFinishesEvenIfHelperStillRunning() {
+        #expect(SelfUpdate.reconcileAction(folderExists: true, request: request(age: 60), result: result,
+                                           helperRunning: true, now: now) == .finish(result))
+    }
+
+    @Test func runningHelperIsInProgress() {
+        // Postinstall restarts the scheduler before installer returns, so the new
+        // scheduler's first reconcile sees the helper still running with no result.
+        #expect(SelfUpdate.reconcileAction(folderExists: true, request: request(age: 5 * 3600), result: nil,
+                                           helperRunning: true, now: now) == .inProgress)
+    }
+
+    @Test func recentRequestWithoutHelperWaits() {
+        #expect(SelfUpdate.reconcileAction(folderExists: true, request: request(age: 60), result: nil,
+                                           helperRunning: false, now: now) == .inProgress)
+    }
+
+    @Test func staleRequestWithoutHelperIsAbandoned() {
+        #expect(SelfUpdate.reconcileAction(folderExists: true, request: request(age: SelfUpdate.abandonAfter), result: nil,
+                                           helperRunning: false, now: now) == .abandon)
+    }
+
+    @Test func leftoversWithoutRequestAreAbandoned() {
+        #expect(SelfUpdate.reconcileAction(folderExists: true, request: nil, result: nil,
+                                           helperRunning: false, now: now) == .abandon)
+    }
+
+    @Test func versionComparison() {
+        #expect(SelfUpdate.isNewer("2.0.0", than: "1.9.9"))
+        #expect(SelfUpdate.isNewer("2.0.10", than: "2.0.9"))
+        #expect(!SelfUpdate.isNewer("2.0.0", than: "2.0.0"))
+        #expect(!SelfUpdate.isNewer("1.5.5", than: "2.0.0"))
+        #expect(!SelfUpdate.isNewer("", than: "2.0.0"))
+    }
+
+    @Test func launchctlPrintRunningState() {
+        let running = """
+        system/com.gilburns.patcher.scheduler = {
+        \tactive count = 1
+        \tstate = running
+        \tendpoints = {
+        \t\t"com.gilburns.patcher.xpc" = {
+        \t\t\tstate = active
+        \t\t}
+        \t}
+        }
+        """
+        let stopped = """
+        system/com.gilburns.patcher.selfupdate = {
+        \tstate = not running
+        \tevent triggers = {
+        \t\tstate = running
+        \t}
+        }
+        """
+        #expect(SelfUpdate.printOutputShowsRunning(running))
+        #expect(!SelfUpdate.printOutputShowsRunning(stopped))
+        #expect(!SelfUpdate.printOutputShowsRunning(""))
+    }
+
+    @Test func requestRoundTripsThroughJSON() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("request.json")
+        let original = request(age: 0)
+        #expect(SelfUpdate.write(original, to: url))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(SelfUpdate.Request.self, from: Data(contentsOf: url))
+        #expect(decoded == original)
+    }
+
+    @Test func selfLabelCannotBeRequired() {
+        let prefs = Preferences(testPrefs: ["RequiredLabels": "dialog thirdpartypatcher zoom"])
+        #expect(prefs.requiredLabels == ["dialog", "zoom"])
+    }
+
+    @Test func selfUpdateDefaultsOff() {
+        #expect(!Preferences(testPrefs: [:]).selfUpdateEnabled)
+        #expect(Preferences(testPrefs: ["SelfUpdateEnabled": true]).selfUpdateEnabled)
+    }
+}
+
+// MARK: - Package ID guard
+
+struct PackageInstallsSelfTests {
+
+    /// Builds a payload-free package with `identifier`; `product` wraps it in a product
+    /// archive (Distribution file) the way productbuild-made vendor pkgs look.
+    private func makePackage(identifier: String, product: Bool, in dir: URL) throws -> URL {
+        func run(_ tool: String, _ args: [String]) throws {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: tool)
+            p.arguments = args
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try p.run()
+            p.waitUntilExit()
+            #expect(p.terminationStatus == 0, "\(tool) failed")
+        }
+        let component = dir.appendingPathComponent("\(identifier)-component.pkg")
+        try run("/usr/bin/pkgbuild", ["--nopayload", "--identifier", identifier, "--version", "1.0", component.path])
+        guard product else { return component }
+        let archive = dir.appendingPathComponent("\(identifier)-product.pkg")
+        try run("/usr/bin/productbuild", ["--package", component.path, archive.path])
+        return archive
+    }
+
+    private func withTempDir(_ body: (URL) throws -> Void) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try body(dir)
+    }
+
+    @Test func detectsOwnComponentPackage() throws {
+        try withTempDir { dir in
+            let component = try makePackage(identifier: "com.gilburns.patcher", product: false, in: dir)
+            #expect(packageInstallsSelf(pkgPath: component.path))
+        }
+    }
+
+    @Test func detectsOwnPackageInsideProductArchive() throws {
+        try withTempDir { dir in
+            let product = try makePackage(identifier: "com.gilburns.patcher", product: true, in: dir)
+            #expect(packageInstallsSelf(pkgPath: product.path))
+        }
+    }
+
+    @Test func ignoresOtherPackages() throws {
+        try withTempDir { dir in
+            let otherComponent = try makePackage(identifier: "com.example.app", product: false, in: dir)
+            #expect(!packageInstallsSelf(pkgPath: otherComponent.path))
+            let otherProduct = try makePackage(identifier: "com.example.app", product: true, in: dir)
+            #expect(!packageInstallsSelf(pkgPath: otherProduct.path))
+            // Prefix match must not count.
+            let prefixMatch = try makePackage(identifier: "com.gilburns.patcher.extras", product: false, in: dir)
+            #expect(!packageInstallsSelf(pkgPath: prefixMatch.path))
+        }
+    }
+
+    @Test func unreadablePackagesAreNotSelf() throws {
+        try withTempDir { dir in
+            let junk = dir.appendingPathComponent("junk.pkg")
+            try Data("not a xar archive".utf8).write(to: junk)
+            #expect(!packageInstallsSelf(pkgPath: junk.path))
+            #expect(!packageInstallsSelf(pkgPath: dir.path))                       // directory
+            #expect(!packageInstallsSelf(pkgPath: dir.appendingPathComponent("missing.pkg").path))
+        }
+    }
+}

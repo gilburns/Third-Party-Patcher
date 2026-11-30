@@ -36,6 +36,7 @@ struct SchedulerState: Codable {
     var lastCheckDate: Date?
     var lastStageDate: Date?
     var lastApplyDate: Date?
+    var lastSelfUpdateCheckDate: Date?
 
     // Installomator version recorded at last scan (for label-update trigger)
     var installomatorVersionAtLastScan: String?

@@ -13,7 +13,7 @@ struct Patcher: ParsableCommand {
         commandName: "patcher",
         abstract: "Scans and patches macOS applications using Installomator.",
         version: AppConstants.patcherVersion,
-        subcommands: [Scan.self, Check.self, LightScan.self, RetryRateLimited.self, Stage.self, StageOnDemand.self, Apply.self, ApplyQuiet.self, EnsureTool.self, ResetHistory.self, ResetBrokenState.self, ResetLabel.self, RepairPermissions.self, CleanLogs.self, SendReport.self, TestWebhook.self, SyncMetadata.self, DialogDemo.self],
+        subcommands: [Scan.self, Check.self, LightScan.self, RetryRateLimited.self, Stage.self, StageOnDemand.self, Apply.self, ApplyQuiet.self, EnsureTool.self, ResetHistory.self, ResetBrokenState.self, ResetLabel.self, RepairPermissions.self, CleanLogs.self, SendReport.self, TestWebhook.self, SyncMetadata.self, DialogDemo.self, SelfUpdateCommand.self, SelfUpdateApplyCommand.self],
 //        defaultSubcommand: Scan.self
     )
 }
@@ -667,6 +667,11 @@ extension Patcher {
             // Log Info (Verbose only)
             logEnvironmentVariables()
 
+            guard label != SelfUpdate.label else {
+                Logger.log("⏭️ ensure: '\(label)' is Third Party Patcher itself — use 'patcher selfUpdate'.")
+                return
+            }
+
             Logger.log("🔧 Ensuring '\(label)' is current…")
 
             writeEnsureStatus(.scanning)
@@ -838,6 +843,47 @@ extension Patcher {
             sendWebhooks(device: device, successful: fakeSuccessful, failed: fakeFailed,
                          prefs: prefs, forceTest: true)
             Logger.log("✅ Test complete.")
+        }
+    }
+}
+
+extension Patcher {
+    struct SelfUpdateCommand: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "selfUpdate",
+            abstract: "Check for a newer Third Party Patcher and hand its install to a separate launchd job.",
+            discussion: """
+            Exit status: 0 up to date, 10 handed off, 11 a self-update is already in progress, 1 failed.
+            """
+        )
+
+        @Option(name: .long, help: "Hand off this local package instead of running the label (testing). Still verified: same Team ID, newer version.")
+        var pkg: String?
+
+        func run() throws {
+            Logger.log("Patcher Version: \(AppConstants.patcherVersion)")
+            Logger.log("Process ID: \(AppConstants.currentPid)")
+            configureLogging()
+
+            setupApplicationSupportFolders()
+            let result = runSelfUpdate(localPkg: pkg)
+            cleanupAfterRun()
+            if result != .upToDate { throw ExitCode(result.rawValue) }
+        }
+    }
+
+    struct SelfUpdateApplyCommand: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: SelfUpdate.applySubcommand,
+            abstract: "Install a handed-off self-update. Run only by the com.gilburns.patcher.selfupdate job.",
+            shouldDisplay: false
+        )
+
+        func run() throws {
+            // No cleanupAfterRun(): the helper never creates the per-run temp folder
+            // or mounts anything, so there's nothing to clean up.
+            configureLogging()
+            runSelfUpdateApply()
         }
     }
 }
