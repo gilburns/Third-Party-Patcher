@@ -1,0 +1,329 @@
+//
+//  AppRemovalTests.swift
+//  patcherTests
+//
+//  App removal (RemovalLabels): preference parsing, the path policy, label eligibility,
+//  state bookkeeping and backward-compatible decoding. Pure logic only — nothing is
+//  removed or signed here.
+//
+
+import Testing
+import Foundation
+
+// MARK: - Preferences
+
+struct RemovalPreferenceTests {
+
+    @Test func defaultsAreReportHomeFolderQuitNotify() {
+        let prefs = Preferences(testPrefs: [:])
+        #expect(prefs.removalLabels.isEmpty)
+        #expect(prefs.removalMode == .report)
+        #expect(prefs.removalScope == .homeFolder)
+        #expect(prefs.removalRunningAppAction == .quit)
+        #expect(prefs.removalNotifyUser)
+    }
+
+    @Test func parsesValuesCaseInsensitively() {
+        let prefs = Preferences(testPrefs: ["RemovalMode": "Remove", "RemovalScope": " ALL ",
+                                            "RemovalRunningAppAction": "wait", "RemovalNotifyUser": false])
+        #expect(prefs.removalMode == .remove)
+        #expect(prefs.removalScope == .all)
+        #expect(prefs.removalRunningAppAction == .wait)
+        #expect(!prefs.removalNotifyUser)
+    }
+
+    @Test func unknownValuesFallBackToSafeDefaults() {
+        let prefs = Preferences(testPrefs: ["RemovalMode": "delete", "RemovalScope": "everywhere",
+                                            "RemovalRunningAppAction": "prompt"])
+        #expect(prefs.removalMode == .report)
+        #expect(prefs.removalScope == .homeFolder)
+        #expect(prefs.removalRunningAppAction == .quit)
+    }
+
+    @Test func removalLabelsAreSpaceSeparatedAndDeduplicated() {
+        let prefs = Preferences(testPrefs: ["RemovalLabels": "  zoom  slack zoom "])
+        #expect(prefs.removalLabels == ["zoom", "slack"])
+    }
+
+    @Test func requiredLabelsWinOverRemovalLabels() {
+        let prefs = Preferences(testPrefs: ["RemovalLabels": "zoom slack", "RequiredLabels": "slack"])
+        #expect(prefs.removalLabelsConfigured == ["zoom", "slack"])
+        #expect(prefs.removalLabels == ["zoom"])
+    }
+
+    @Test func patchersOwnLabelIsNeverRemoved() {
+        let prefs = Preferences(testPrefs: ["RemovalLabels": "\(SelfUpdate.label) zoom"])
+        #expect(prefs.removalLabels == ["zoom"])
+    }
+
+    @Test func removeModeTakesRemovalLabelsOutOfPatching() {
+        let prefs = Preferences(testPrefs: ["RemovalLabels": "zoom", "RemovalMode": "remove",
+                                            "OptionalLabels": "slack zoom firefox"])
+        #expect(prefs.removalLabelsExcludedFromPatching == ["zoom"])
+        #expect(prefs.optionalLabels == ["slack", "firefox"])
+    }
+
+    @Test func reportModeLeavesPatchingAlone() {
+        let prefs = Preferences(testPrefs: ["RemovalLabels": "zoom", "OptionalLabels": "slack zoom firefox"])
+        #expect(prefs.removalLabels == ["zoom"])
+        #expect(prefs.removalLabelsExcludedFromPatching.isEmpty)
+        #expect(prefs.optionalLabels == ["slack", "zoom", "firefox"])
+    }
+}
+
+// MARK: - Path policy
+
+struct RemovalPathPolicyTests {
+
+    private func decide(_ path: String, resolved: String? = nil, bundle: String = "Zoom.app",
+                        scope: RemovalScope = .homeFolder) -> RemovalPathPolicy.Decision {
+        RemovalPathPolicy.evaluate(path: path, resolvedPath: resolved ?? path,
+                                   expectedBundleName: bundle, scope: scope)
+    }
+
+    @Test func homeFolderLocationsAreAllowedWithTheirOwner() {
+        #expect(decide("/Users/jo/Applications/Zoom.app") == .allowed(homeOwner: "jo"))
+        #expect(decide("/Users/jo/Downloads/Zoom.app") == .allowed(homeOwner: "jo"))
+        #expect(decide("/Users/jo/Desktop/stuff/Zoom.app") == .allowed(homeOwner: "jo"))
+    }
+
+    @Test func applicationsNeedScopeAll() {
+        #expect(decide("/Applications/Zoom.app") == .rejected(.outsideScope))
+        #expect(decide("/Applications/Zoom.app", scope: .all) == .allowed(homeOwner: nil))
+        #expect(decide("/Applications/Utilities/Zoom.app", scope: .all) == .allowed(homeOwner: nil))
+    }
+
+    @Test func protectedLocationsAreRejectedInEveryScope() {
+        for scope in [RemovalScope.homeFolder, .all] {
+            for path in ["/Users/jo/Library/Mobile Documents/com~apple~CloudDocs/Zoom.app",
+                         "/Users/jo/Library/CloudStorage/OneDrive-Contoso/Zoom.app",
+                         "/Users/jo/.Trash/Zoom.app",
+                         "/Users/Shared/Zoom.app",
+                         "/Volumes/USB/Zoom.app",
+                         "/System/Applications/Zoom.app",
+                         "/Library/Zoom.app",
+                         "/opt/Zoom.app",
+                         "/Users/Zoom.app"] {
+                #expect(decide(path, scope: scope) == .rejected(.protectedLocation), "\(path)")
+            }
+        }
+    }
+
+    @Test func bundleDirectlyInHomeRootIsAllowed() {
+        #expect(decide("/Users/jo/Zoom.app") == .allowed(homeOwner: "jo"))
+    }
+
+    @Test func nestedBundlesAreRejected() {
+        #expect(decide("/Applications/Other.app/Contents/Helpers/Zoom.app", scope: .all) == .rejected(.nestedBundle))
+        #expect(decide("/Users/jo/Applications/Suite.app/Contents/Zoom.app") == .rejected(.nestedBundle))
+    }
+
+    @Test func onlyTheExpectedBundleNameMatches() {
+        #expect(decide("/Users/jo/Applications/Zoom Beta.app") == .rejected(.notExpectedBundle))
+        #expect(decide("/Users/jo/Applications/Zoom") == .rejected(.notExpectedBundle))
+        #expect(decide("/Users/jo/Applications/zoom.app") == .allowed(homeOwner: "jo"))
+    }
+
+    @Test func symlinksMustStayInTheSameKindOfPlace() {
+        // A folder in the path symlinks into ~/Library (e.g. iCloud Drive's Desktop & Documents).
+        #expect(decide("/Users/jo/Desktop/Zoom.app",
+                       resolved: "/Users/jo/Library/Mobile Documents/com~apple~CloudDocs/Desktop/Zoom.app")
+                == .rejected(.symlinked))
+        // Points into another user's home.
+        #expect(decide("/Users/jo/Applications/Zoom.app", resolved: "/Users/sam/Applications/Zoom.app")
+                == .rejected(.symlinked))
+        // Points into the system.
+        #expect(decide("/Applications/Zoom.app", resolved: "/System/Applications/Zoom.app", scope: .all)
+                == .rejected(.symlinked))
+        // Resolves within the same home: fine.
+        #expect(decide("/Users/jo/Applications/Zoom.app", resolved: "/Users/jo/Apps/Zoom.app")
+                == .allowed(homeOwner: "jo"))
+    }
+
+    @Test func dotDotCannotEscape() {
+        #expect(decide("/Users/jo/../../System/Applications/Zoom.app", scope: .all) == .rejected(.protectedLocation))
+    }
+
+    // MARK: Excluded home folders
+
+    private func decideExcluding(_ path: String, _ excluded: [String], resolved: String? = nil,
+                                 gitFolders: Set<String> = []) -> RemovalPathPolicy.Decision {
+        RemovalPathPolicy.evaluate(path: path, resolvedPath: resolved ?? path, expectedBundleName: "Zoom.app",
+                                   scope: .all, excludedHomeFolders: excluded,
+                                   hasGit: { gitFolders.contains($0) })
+    }
+
+    @Test func excludedFoldersApplyToEveryHome() {
+        let excluded = ["GitHub", "Projects/Builds"]
+        #expect(decideExcluding("/Users/jo/GitHub/repo/build/Zoom.app", excluded) == .rejected(.excludedFolder))
+        #expect(decideExcluding("/Users/sam/GitHub/Zoom.app", excluded) == .rejected(.excludedFolder))
+        #expect(decideExcluding("/Users/jo/Projects/Builds/Zoom.app", excluded) == .rejected(.excludedFolder))
+        #expect(decideExcluding("/Users/jo/Projects/Zoom.app", excluded) == .allowed(homeOwner: "jo"))
+        #expect(decideExcluding("/Users/jo/Downloads/Zoom.app", excluded) == .allowed(homeOwner: "jo"))
+    }
+
+    @Test func excludedFolderMatchesWholeNamesCaseInsensitively() {
+        #expect(decideExcluding("/Users/jo/github/Zoom.app", ["GitHub"]) == .rejected(.excludedFolder))
+        #expect(decideExcluding("/Users/jo/GitHubStuff/Zoom.app", ["GitHub"]) == .allowed(homeOwner: "jo"))
+    }
+
+    @Test func absoluteExcludedFolderAppliesToThatPathOnly() {
+        let excluded = ["/Users/jo/Tools"]
+        #expect(decideExcluding("/Users/jo/Tools/Zoom.app", excluded) == .rejected(.excludedFolder))
+        #expect(decideExcluding("/Users/sam/Tools/Zoom.app", excluded) == .allowed(homeOwner: "sam"))
+    }
+
+    @Test func excludedFolderReachedThroughSymlinkIsExcluded() {
+        #expect(decideExcluding("/Users/jo/Apps/Zoom.app", ["GitHub"], resolved: "/Users/jo/GitHub/x/Zoom.app")
+                == .rejected(.excludedFolder))
+    }
+
+    @Test func excludedFoldersDontAffectApplications() {
+        #expect(decideExcluding("/Applications/Zoom.app", ["GitHub"]) == .allowed(homeOwner: nil))
+    }
+
+    @Test func entriesAreNormalized() {
+        #expect(RemovalPathPolicy.normalizedExcludedFolder(" GitHub/ ") == "GitHub")
+        #expect(RemovalPathPolicy.normalizedExcludedFolder("~/Projects//Builds") == "Projects/Builds")
+        #expect(RemovalPathPolicy.normalizedExcludedFolder("/Users/jo/Tools/") == "/Users/jo/Tools")
+        #expect(RemovalPathPolicy.normalizedExcludedFolder("Intune PPPC Utility") == "Intune PPPC Utility")
+        for bad in ["", "  ", "~", "~/", "/", ".", "../Shared", "GitHub/../Downloads"] {
+            #expect(RemovalPathPolicy.normalizedExcludedFolder(bad) == nil, "\(bad)")
+        }
+    }
+
+    @Test func excludedHomeFoldersPreference() {
+        #expect(Preferences(testPrefs: [:]).removalExcludedHomeFolders.isEmpty)
+        let list = Preferences(testPrefs: ["RemovalExcludedHomeFolders": ["GitHub", "~/github", "", "My Builds"]])
+        #expect(list.removalExcludedHomeFolders == ["GitHub", "My Builds"])
+        let single = Preferences(testPrefs: ["RemovalExcludedHomeFolders": "Intune PPPC Utility"])
+        #expect(single.removalExcludedHomeFolders == ["Intune PPPC Utility"])
+    }
+
+    // MARK: Git working trees
+
+    @Test func copiesInsideAGitWorkTreeAreRejected() {
+        let git: Set<String> = ["/Users/jo/Code/repo"]
+        #expect(decideExcluding("/Users/jo/Code/repo/build/Release/Zoom.app", [], gitFolders: git)
+                == .rejected(.gitWorkTree))
+        #expect(decideExcluding("/Users/jo/Code/repo/Zoom.app", [], gitFolders: git) == .rejected(.gitWorkTree))
+        #expect(decideExcluding("/Users/jo/Code/Zoom.app", [], gitFolders: git) == .allowed(homeOwner: "jo"))
+    }
+
+    @Test func aGitRepoInTheHomeFolderItselfDoesNotProtectEverything() {
+        #expect(decideExcluding("/Users/jo/Downloads/Zoom.app", [], gitFolders: ["/Users/jo"])
+                == .allowed(homeOwner: "jo"))
+    }
+
+    @Test func gitGuardDoesNotApplyToApplications() {
+        #expect(decideExcluding("/Applications/Zoom.app", [], gitFolders: ["/Applications"]) == .allowed(homeOwner: nil))
+    }
+
+    @Test func realGitCheckFindsAFolderOrAFile() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("gitcheck-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+        let repo = base.appendingPathComponent("repo"), worktree = base.appendingPathComponent("wt")
+        try fm.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: worktree, withIntermediateDirectories: true)
+        try Data("gitdir: x".utf8).write(to: worktree.appendingPathComponent(".git"))
+        #expect(RemovalPathPolicy.folderHasGit(repo.path))
+        #expect(RemovalPathPolicy.folderHasGit(worktree.path))
+        #expect(!RemovalPathPolicy.folderHasGit(base.path))
+    }
+}
+
+// MARK: - Label identity
+
+struct RemovalIdentityTests {
+
+    private func identity(name: String = "Zoom", appName: String = "", teamID: String = "BJ4HAAB9B3",
+                          packageID: String = "", type: String = "dmg") -> RemovalIdentity {
+        RemovalIdentity(label: "zoom", name: name, appName: appName, expectedTeamID: teamID,
+                        packageID: packageID, type: type, labelsVersion: "v1")
+    }
+
+    @Test func bundleNameComesFromAppNameThenName() {
+        #expect(identity().bundleName == "Zoom.app")
+        #expect(identity(appName: "zoom.us.app").bundleName == "zoom.us.app")
+        #expect(identity(appName: "zoom.us").bundleName == "zoom.us.app")
+    }
+
+    @Test func dragInstalledAppIsEligible() {
+        for type in ["dmg", "zip", "tbz", "appInDmgInZip"] {
+            #expect(identity(type: type).refusal == nil, "\(type)")
+        }
+    }
+
+    @Test func pkgDeliveredLabelsAreRefused() {
+        #expect(identity(packageID: "us.zoom.pkg.videomeeting").refusal == .pkgDelivered)
+        for type in ["pkg", "pkgInDmg", "pkgInZip"] {
+            #expect(identity(type: type).refusal == .pkgDelivered, "\(type)")
+        }
+    }
+
+    @Test func missingTeamIDIsRefused() {
+        #expect(identity(teamID: "").refusal == .noTeamID)
+    }
+
+    @Test func buildsFromLabelOutput() {
+        let output: [String: Any] = ["name": "Zoom", "appName": "zoom.us.app", "expectedTeamID": "BJ4HAAB9B3",
+                                     "packageID": "", "type": "dmg", "downloadURL": ""]
+        let id = RemovalIdentity(label: "zoom", output: output, labelsVersion: "v2")
+        #expect(id?.bundleName == "zoom.us.app")
+        #expect(id?.expectedTeamID == "BJ4HAAB9B3")
+        #expect(id?.labelsVersion == "v2")
+        #expect(RemovalIdentity(label: "x", output: ["type": "dmg"], labelsVersion: "") == nil)
+        #expect(RemovalIdentity(label: "x", output: ["name": "X"], labelsVersion: "") == nil)
+    }
+}
+
+// MARK: - State and history
+
+struct RemovalStateTests {
+
+    @Test func onlyChangedOutcomesAreNews() {
+        var state = RemovalState()
+        #expect(state.isNews(label: "zoom", path: "/p", outcome: .candidate, reason: nil, mode: .report))
+        state.labels["zoom"] = ["/p": .init(fingerprint: "1", verdict: nil, outcome: .candidate, reason: nil, mode: .report)]
+        #expect(!state.isNews(label: "zoom", path: "/p", outcome: .candidate, reason: nil, mode: .report))
+        #expect(state.isNews(label: "zoom", path: "/p", outcome: .candidate, reason: nil, mode: .remove))
+        #expect(state.isNews(label: "zoom", path: "/p", outcome: .skipped, reason: .appRunning, mode: .report))
+        #expect(state.isNews(label: "zoom", path: "/other", outcome: .candidate, reason: nil, mode: .report))
+    }
+
+    @Test func stateDecodesWithMissingKeys() throws {
+        let state = try JSONDecoder().decode(RemovalState.self, from: Data(#"{"labels":{}}"#.utf8))
+        #expect(state.pendingDeletes.isEmpty)
+        #expect(state.identityAttempts.isEmpty)
+        #expect(state.labelRefusals.isEmpty)
+    }
+
+    @Test func webhookLogWrittenBeforeRemovalStillDecodes() throws {
+        let json = #"{"logVersion":1,"periodStart":"x","lastUpdated":"y","stageFailures":[],"applyResults":[]}"#
+        let log = try JSONDecoder().decode(WebhookReportLog.self, from: Data(json.utf8))
+        #expect(log.removals == nil)
+        #expect(log.isEmpty)
+    }
+
+    @Test func reasonsMapFromRefusalsAndRejections() {
+        #expect(RemovalReason(RemovalIdentity.Refusal.pkgDelivered) == .pkgDelivered)
+        #expect(RemovalReason(RemovalPathPolicy.Rejection.outsideScope) == .outsideScope)
+        #expect(!RemovalReason.permissionDenied.explanation.isEmpty)
+    }
+}
+
+// MARK: - Signature verification (system apps, read-only)
+
+struct RemovalVerifyBundleTests {
+
+    @Test func appleSignedAppHasNoTeamIDAndIsRefused() {
+        // Apple's own apps are signed without a Team ID, so they never match a label's.
+        let result = verifyBundle(path: "/System/Applications/Calculator.app", expectedTeamID: "BJ4HAAB9B3")
+        #expect(result.reason == .unsigned)
+    }
+
+    @Test func nothingInBundleMeansNoProcesses() {
+        #expect(processesInBundle(resolvedBundlePath: "/nonexistent/Nothing.app").isEmpty)
+    }
+}

@@ -13,7 +13,7 @@ struct Patcher: ParsableCommand {
         commandName: "patcher",
         abstract: "Scans and patches macOS applications using Installomator.",
         version: AppConstants.patcherVersion,
-        subcommands: [Scan.self, Check.self, LightScan.self, RetryRateLimited.self, Stage.self, StageOnDemand.self, Apply.self, ApplyQuiet.self, EnsureTool.self, ResetHistory.self, ResetBrokenState.self, ResetLabel.self, RepairPermissions.self, CleanLogs.self, SendReport.self, TestWebhook.self, SyncMetadata.self, DialogDemo.self, SelfUpdateCommand.self, SelfUpdateApplyCommand.self],
+        subcommands: [Scan.self, Check.self, LightScan.self, Remove.self, RetryRateLimited.self, Stage.self, StageOnDemand.self, Apply.self, ApplyQuiet.self, EnsureTool.self, ResetHistory.self, ResetBrokenState.self, ResetLabel.self, RepairPermissions.self, CleanLogs.self, SendReport.self, TestWebhook.self, SyncMetadata.self, DialogDemo.self, SelfUpdateCommand.self, SelfUpdateApplyCommand.self],
 //        defaultSubcommand: Scan.self
     )
 }
@@ -197,6 +197,35 @@ extension Patcher {
             }
 
             cleanupAfterRun()
+        }
+    }
+}
+
+extension Patcher {
+    struct Remove: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "remove",
+            abstract: "Remove (or, in report mode, report) the apps of labels listed in RemovalLabels."
+        )
+
+        @Option(name: .long, help: "Only this label (must be listed in RemovalLabels).")
+        var label: String?
+
+        @Flag(name: .long, help: "Report what would be removed without removing anything, whatever RemovalMode says.")
+        var dryRun: Bool = false
+
+        @Flag(name: .long, help: .hidden)
+        var scheduled: Bool = false
+
+        func run() throws {
+            // The scheduler runs this every cycle with --scheduled: quiet in the log unless
+            // something changed. Run by hand, every finding is shown.
+            Logger.verbose("Patcher Version: \(AppConstants.patcherVersion)")
+            Logger.verbose("Process ID: \(AppConstants.currentPid)")
+            configureLogging()
+            setupApplicationSupportFolders(quiet: true)
+
+            runRemovalPass(labelFilter: label, dryRun: dryRun, showAll: !scheduled)
         }
     }
 }
@@ -672,6 +701,11 @@ extension Patcher {
                 return
             }
 
+            guard !prefs.removalLabelsExcludedFromPatching.contains(label) else {
+                Logger.log("⛔ ensure: '\(label)' is listed in RemovalLabels — not installing it.")
+                return
+            }
+
             Logger.log("🔧 Ensuring '\(label)' is current…")
 
             writeEnsureStatus(.scanning)
@@ -737,18 +771,33 @@ extension Patcher {
                                    fromVersion: nil, toVersion: nil,
                                    failureReason: "Stage failed (\($0.consecutiveFailures)×): \($0.reason)")
             }
-            let failed = applyFailed + stageFailed
+            let removalEntries = log.removals ?? []
+            let removalFailed = removalEntries.filter { $0.outcome == RemovalOutcome.failed.rawValue }.map {
+                WebhookLabelResult(label: $0.label, displayName: $0.displayName,
+                                   fromVersion: nil, toVersion: nil,
+                                   failureReason: "Removal failed (\($0.path)): \($0.reason ?? "unknown error")")
+            }
+            var removals = WebhookRemovalLines()
+            for entry in removalEntries {
+                let line = "\(entry.displayName) — \(entry.path)"
+                switch entry.outcome {
+                case RemovalOutcome.removed.rawValue:   removals.removed.append(line)
+                case RemovalOutcome.candidate.rawValue: removals.wouldRemove.append(line)
+                default: break
+                }
+            }
+            let failed = applyFailed + stageFailed + removalFailed
 
-            guard !successful.isEmpty || !failed.isEmpty else {
+            guard !successful.isEmpty || !failed.isEmpty || !removals.isEmpty else {
                 Logger.log("ℹ️ Webhook report: no reportable events after filtering — skipping send.")
                 clearWebhookReportLog()
                 return
             }
 
-            Logger.log("📊 Webhook report: \(successful.count) applied, \(applyFailed.count) apply-failed, \(stageFailed.count) stage-failed (threshold \(threshold)×).")
+            Logger.log("📊 Webhook report: \(successful.count) applied, \(applyFailed.count) apply-failed, \(stageFailed.count) stage-failed (threshold \(threshold)×), \(removals.removed.count) removed, \(removals.wouldRemove.count) would-remove, \(removalFailed.count) removal-failed.")
 
             let device = collectWebhookDeviceInfo()
-            sendWebhooks(device: device, successful: successful, failed: failed, prefs: prefs)
+            sendWebhooks(device: device, successful: successful, failed: failed, removals: removals, prefs: prefs)
             clearWebhookReportLog()
         }
     }

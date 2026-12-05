@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadDisplayName</key>
+			<string>Privacy Preferences Policy Control</string>
+			<key>PayloadIdentifier</key>
+			<string>com.apple.TCC.configuration-profile-policy.5AAECCA5-3CC1-4472-9878-761D45361FB5</string>
+			<key>PayloadType</key>
+			<string>com.apple.TCC.configuration-profile-policy</string>
+			<key>PayloadUUID</key>
+			<string>5AAECCA5-3CC1-4472-9878-761D45361FB5</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>Services</key>
+			<dict>
+				<key>SystemPolicyAllFiles</key>
+				<array>
+					<dict>
+						<key>Authorization</key>
+						<string>Allow</string>
+						<key>CodeRequirement</key>
+						<string>identifier patcher and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = G4MQ57TVLE</string>
+						<key>Comment</key>
+						<string>Lets patcher remove apps listed in RemovalLabels from users' Desktop, Downloads and Documents folders when run by hand.</string>
+						<key>Identifier</key>
+						<string>/usr/local/bin/tpp/patcher</string>
+						<key>IdentifierType</key>
+						<string>path</string>
+						<key>StaticCode</key>
+						<false/>
+					</dict>
+					<dict>
+						<key>Authorization</key>
+						<string>Allow</string>
+						<key>CodeRequirement</key>
+						<string>identifier patcherscheduler and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = G4MQ57TVLE</string>
+						<key>Comment</key>
+						<string>The scheduler LaunchDaemon runs patcher every cycle; macOS checks Full Disk Access against it as the responsible process.</string>
+						<key>Identifier</key>
+						<string>/usr/local/bin/tpp/patcherscheduler</string>
+						<key>IdentifierType</key>
+						<string>path</string>
+						<key>StaticCode</key>
+						<false/>
+					</dict>
+				</array>
+			</dict>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Grants Third Party Patcher's patcher and patcherscheduler binaries Full Disk Access, needed to remove apps (RemovalLabels) from users' Desktop, Downloads and Documents folders.</string>
+	<key>PayloadDisplayName</key>
+	<string>Third Party Patcher - Full Disk Access</string>
+	<key>PayloadIdentifier</key>
+	<string>com.gilburns.patcher.fda.65D87A66-05B8-4DED-B2DE-E70551674873</string>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>65D87A66-05B8-4DED-B2DE-E70551674873</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

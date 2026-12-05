@@ -63,8 +63,8 @@ func configureLogging() {
     Logger.isVerbose = Preferences().logVerbose
 }
 
-func setupApplicationSupportFolders() {
-    Logger.log("Checking for and creating application support folders...")
+func setupApplicationSupportFolders(quiet: Bool = false) {
+    if !quiet { Logger.log("Checking for and creating application support folders...") }
     let folders = [
         AppConstants.patcherFolderURL.path,
         AppConstants.patcherCacheFolderURL.path,
@@ -77,6 +77,7 @@ func setupApplicationSupportFolders() {
         AppConstants.managedIconsFolderURL.path,
         AppConstants.managedMetadataFolderURL.path,
         AppConstants.patcherScannedFolderURL.path,
+        AppConstants.removalIdentitiesFolderURL.path,
         AppConstants.patcherTempFolderURL.path
     ]
     
@@ -89,7 +90,7 @@ func setupApplicationSupportFolders() {
                     .ownerAccountID: NSNumber(value: 0),
                     .groupOwnerAccountID: NSNumber(value: 0)
                 ])
-                Logger.log("Created folder: \(folder)")
+                if quiet { Logger.verbose("Created folder: \(folder)") } else { Logger.log("Created folder: \(folder)") }
             } catch {
                 Logger.log("Failed to create folder: \(folder), error: \(error)")
             }
@@ -573,6 +574,12 @@ private func lightScanDetectInstall(plist: [String: Any], label: String) -> Stri
 /// Returns true if the label was found, run, and processed without error.
 @discardableResult
 func scanSingleLabel(_ labelName: String, bypassUpdateDelay: Bool = false) -> Bool {
+    // Removal labels in remove mode are never patched — not by the light scan, the
+    // Applications folder watcher, or a self-service install.
+    if Preferences().removalLabelsExcludedFromPatching.contains(labelName) {
+        Logger.log("⛔ scanSingleLabel: '\(labelName)' is listed in RemovalLabels — not scanning it for patching")
+        return false
+    }
     guard let labelFileURL = resolveLabel(name: labelName) else {
         Logger.log("❌ scanSingleLabel: no label file found for '\(labelName)'")
         return false
@@ -800,7 +807,25 @@ private func buildIgnoredPatterns(allLabels: [String], preferences: Preferences)
     appendNonProductionLabels(to: &patterns, allLabels: allLabels, preferences: preferences)
     appendPkgLabelDuplicates(to: &patterns, allLabels: allLabels, preferences: preferences)
     appendDuplicateLabels(to: &patterns, allLabels: allLabels, preferences: preferences)
+    appendRemovalLabels(to: &patterns, preferences: preferences)
     return patterns
+}
+
+/// Labels in RemovalLabels are removed, never patched, once RemovalMode is `remove` (report
+/// mode leaves patching alone). They are exact names (no wildcards); RequiredLabels already
+/// wins over them (see Preferences.removalLabels).
+private func appendRemovalLabels(to patterns: inout [String], preferences: Preferences) {
+    let removal = preferences.removalLabelsExcludedFromPatching
+    guard !removal.isEmpty else { return }
+    Logger.log("🗑️ Removal labels (not patched): \(removal.joined(separator: ", "))")
+    patterns.append(contentsOf: removal.map(escapedLikePattern))
+}
+
+/// `label` as an NSPredicate LIKE pattern that matches only itself.
+private func escapedLikePattern(_ label: String) -> String {
+    label.replacingOccurrences(of: "\\", with: "\\\\")
+        .replacingOccurrences(of: "*", with: "\\*")
+        .replacingOccurrences(of: "?", with: "\\?")
 }
 
 private func labelIsIgnored(_ label: String, patterns: [String]) -> Bool {
@@ -1568,7 +1593,7 @@ func getApplicationVersion(appWithExtension: String, versionKey: String? = "CFBu
     return found
 }
 
-private func runMdfind(appWithExtension: String, ignoreExternalVolumes: Bool = false) -> [String] {
+func runMdfind(appWithExtension: String, ignoreExternalVolumes: Bool = false) -> [String] {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
     process.arguments = ["kMDItemContentType == 'com.apple.application-bundle' && kMDItemFSName == '\(appWithExtension)'", "-0"]
@@ -2491,7 +2516,7 @@ func processOwnerUIDs(_ processName: String) -> Set<uid_t> {
 }
 
 /// The real UID that owns `pid`, or nil when the process is gone.
-private func ownerUID(of pid: pid_t) -> uid_t? {
+func ownerUID(of pid: pid_t) -> uid_t? {
     var info = kinfo_proc()
     var size = MemoryLayout<kinfo_proc>.stride
     var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]

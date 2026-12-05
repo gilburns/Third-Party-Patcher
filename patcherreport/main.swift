@@ -13,6 +13,7 @@
 //    patcherreport never-updated             Labels discovered but never applied
 //    patcherreport broken                    Broken scan and stage labels
 //    patcherreport deferrals [--days N]      Dialog interaction history (deferrals, blocking-process)
+//    patcherreport removals [--days N]       App removal (RemovalLabels): findings and history
 //    patcherreport get <key> [--from src]    Print one scalar value from a report's JSON payload
 //
 //  Output options (apply to any subcommand):
@@ -69,6 +70,10 @@ case "deferrals":
     let days = flagInt(cliArgs, flag: "--days")
     DeferralsReporter(days: days, format: outputFormat).run(to: outputPath)
 
+case "removals":
+    let days = flagInt(cliArgs, flag: "--days") ?? 30
+    RemovalsReporter(days: days, format: outputFormat).run(to: outputPath)
+
 case "get":
     guard let key = cliArgs.dropFirst().first(where: { !$0.hasPrefix("-") }) else {
         fputs("patcherreport: 'get' requires a key, e.g. 'patcherreport get updateRequired'\n", stderr); exit(1)
@@ -101,11 +106,12 @@ func printUsage() {
       never-updated             Labels discovered but never applied
       broken                    Broken scan and stage labels
       deferrals [--days N]      Dialog interaction history: deferrals, blocking-process outcomes
+      removals [--days N]       App removal (RemovalLabels): what was found, removed or refused (default: 30 days)
       get <key> [--from src]    Print one scalar value from a report's JSON payload
 
     'get' options:
-      --from <src>              summary (default), pending, delayed, deferrals, broken, deadline
-      --days N                  History window when --from is 'deferrals'
+      --from <src>              summary (default), pending, delayed, deferrals, broken, deadline, removals
+      --days N                  History window when --from is 'deferrals' or 'removals'
 
       Examples:
         patcherreport get updateRequired
@@ -114,6 +120,7 @@ func printUsage() {
         patcherreport get deadline.daysUntilHardDeadline
         patcherreport get lastApply.lastRun
         patcherreport get totals.deferrals --from deferrals --days 30
+        patcherreport get candidateCount --from removals
 
     Options:
       --json                    Output as JSON

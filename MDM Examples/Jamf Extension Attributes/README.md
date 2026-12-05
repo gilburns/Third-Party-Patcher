@@ -25,6 +25,8 @@ present on a stock macOS install.
 | `tpp-pending-update-labels.sh` | TPP - Pending Update Labels | String | Comma-separated list of staged labels |
 | `tpp-delayed-update-labels.sh` | TPP - Delayed Update Labels | String | Comma-separated list of delayed labels |
 | `tpp-patch-compliance-status.sh` | TPP - Patch Compliance Status | String | Rollup verdict (see below) |
+| `tpp-removal-candidates.sh` | TPP - Removal Candidates | Integer | App copies found for RemovalLabels and not yet removed |
+| `tpp-removal-candidate-labels.sh` | TPP - Removal Candidate Labels | String | Comma-separated RemovalLabels found on the Mac (report mode) |
 
 ### Compliance status values
 

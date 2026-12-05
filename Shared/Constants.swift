@@ -139,6 +139,27 @@ nonisolated struct AppConstants {
             .appendingPathComponent("Scanned")
     }()
 
+    /// App removal (RemovalLabels): cached label identities, per-path state and history.
+    static let removalFolderURL: URL = {
+        patcherFolderURL
+            .appendingPathComponent("Removal")
+    }()
+
+    static let removalIdentitiesFolderURL: URL = {
+        removalFolderURL
+            .appendingPathComponent("Identities")
+    }()
+
+    static let removalStateFileURL: URL = {
+        removalFolderURL
+            .appendingPathComponent("state.json")
+    }()
+
+    static let removalHistoryFileURL: URL = {
+        removalFolderURL
+            .appendingPathComponent("history.json")
+    }()
+
     static let managedLabelsVersionFileURL: URL = {
         managedFolderURL
             .appendingPathComponent("Version.txt")
