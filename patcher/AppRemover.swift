@@ -157,12 +157,30 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
             }
         }
 
+        // Another copy of the same app that removal leaves in place (an excluded folder, a git
+        // working tree, ~/Library, a volume…): its components must not be taken down.
+        func keptCopy(otherThan path: String, bundleID: String?) -> String? {
+            guard let bundleID else { return nil }
+            return found.first { other in
+                guard other != path, !isSymlink(other),
+                      bundleIdentifier(of: other) == bundleID else { return false }
+                let decision = RemovalPathPolicy.evaluate(
+                    path: other, resolvedPath: realPath(other), expectedBundleName: identity.bundleName,
+                    scope: scope, excludedHomeFolders: excludedHomeFolders)
+                switch decision {
+                case .allowed, .rejected(.notExpectedBundle): return false
+                case .rejected: return true
+                }
+            }
+        }
+
         for path in ordered {
             seen.insert(path)
             let result = evaluateCopy(path: path, identity: identity, mode: mode, scope: scope,
                                       runningAction: prefs.removalRunningAppAction,
                                       excludedHomeFolders: excludedHomeFolders,
                                       probe: probe, hasSurvivor: hasSurvivor,
+                                      keptCopy: { keptCopy(otherThan: $0, bundleID: $1) },
                                       previous: state.labels[label]?[path], state: &state, say: say)
             if !isHomePath(path) { applicationsResults.append((path, result)) }
 
@@ -325,24 +343,48 @@ private struct CopyResult {
     var record: RemovalRecord
     /// What the embedded components meant for this copy, when it ships any.
     var components: EmbeddedComponentPolicy.Decision = .none
+    /// For `.cleanup`: the steps planned (report mode) or taken (remove mode).
+    var cleanupPlan: ComponentCleanupPlan?
+    /// Why a cleanup was refused (`componentNotVerified`) or failed (`componentUnloadFailed`).
+    var cleanupProblem: String?
+    /// Helper files that couldn't be deleted after the app was. Logged, not retried.
+    var cleanupLeftovers: [String] = []
 
     /// Recorded in history: see `RemovalRecord.components`.
     var componentDescriptions: [String]? {
         switch components {
         case .none: return nil
         case .dormant(let all): return all.map(\.description)
-        case .siblingSurvives(let active), .refused(let active): return active.map(\.description)
+        case .siblingSurvives(let active), .cleanup(let active), .refused(let active),
+             .keptElsewhere(let active, _):
+            return active.map(\.description)
         }
+    }
+
+    /// Recorded in history: see `RemovalRecord.cleanup`.
+    var cleanupDescriptions: [String]? {
+        guard let cleanupPlan, !cleanupPlan.isEmpty else { return nil }
+        let done = outcome == .removed
+        var lines = cleanupPlan.bootouts.map { "\(done ? "unloaded" : "would unload") \($0)" }
+        lines += cleanupPlan.deletions.map { path in
+            cleanupLeftovers.contains(path) ? "couldn't delete \(path)"
+                                            : "\(done ? "deleted" : "would delete") \(path)"
+        }
+        lines += cleanupPlan.sharedHelpers.map { "left shared \($0)" }
+        return lines
     }
 
     /// Appended to a removed or candidate line, so the log says why components didn't stop it.
     private var componentNote: String {
         switch components {
-        case .none, .refused: return ""
+        case .none, .refused, .keptElsewhere: return ""
         case .dormant(let all):
             return " — embedded \(all.map(\.description).joined(separator: ", ")) not active"
         case .siblingSurvives(let active):
             return " — kept /Applications copy still uses \(active.map(\.description).joined(separator: ", "))"
+        case .cleanup:
+            guard let lines = cleanupDescriptions else { return "" }
+            return " — \(lines.joined(separator: "; "))"
         }
     }
 
@@ -358,14 +400,22 @@ private struct CopyResult {
             let quit = quitProcesses.isEmpty ? "" : " — would quit \(quitProcesses.joined(separator: ", "))"
             return "🔎 \(label): would remove \(what)\(version)\(quit)\(componentNote) [report mode]"
         case .refused:
-            if reason == .embeddedComponents, case .refused(let active) = components {
-                return "⛔ \(label): not removing \(what)\(version) — \(RemovalReason.embeddedComponents.explanation): \(active.map(\.description).joined(separator: ", "))"
+            let base = "⛔ \(label): not removing \(what)\(version) — \(reason?.explanation ?? "refused")"
+            switch (reason, components) {
+            case (.embeddedComponents?, .refused(let active)):
+                return "\(base): \(active.map(\.description).joined(separator: ", "))"
+            case (.keptCopyUsesComponents?, .keptElsewhere(let active, let kept)):
+                return "\(base): \(active.map(\.description).joined(separator: ", ")) (kept copy: \(kept))"
+            case (.componentNotVerified?, _):
+                return "\(base): \(cleanupProblem ?? "")"
+            default:
+                return base
             }
-            return "⛔ \(label): not removing \(what)\(version) — \(reason?.explanation ?? "refused")"
         case .skipped:
             return "⏸️ \(label): not removing \(what) yet — \(reason?.explanation ?? "skipped")"
         case .failed:
-            return "❌ \(label): failed to remove \(what) — \(reason?.explanation ?? "failed")"
+            let detail = cleanupProblem.map { ": \($0)" } ?? ""
+            return "❌ \(label): failed to remove \(what) — \(reason?.explanation ?? "failed")\(detail)"
         case .gone:
             return "👋 \(label): \(path) is no longer present"
         }
@@ -376,6 +426,7 @@ private func evaluateCopy(path: String, identity: RemovalIdentity, mode: Removal
                           scope: RemovalScope, runningAction: RemovalRunningAppAction,
                           excludedHomeFolders: [String],
                           probe: ComponentActivityProbe, hasSurvivor: (String?) -> Bool,
+                          keptCopy: (String, String?) -> String?,
                           previous: RemovalState.PathState?, state: inout RemovalState,
                           say: (String) -> Void) -> CopyResult {
     let info = NSDictionary(contentsOfFile: "\(path)/Contents/Info.plist") as? [String: Any]
@@ -397,7 +448,8 @@ private func evaluateCopy(path: String, identity: RemovalIdentity, mode: Removal
                                       bundleID: bundleID, version: version, teamID: result.record.teamID,
                                       homeOwner: result.homeOwner,
                                       quitProcesses: result.quitProcesses.isEmpty ? nil : result.quitProcesses,
-                                      components: result.componentDescriptions)
+                                      components: result.componentDescriptions,
+                                      cleanup: result.cleanupDescriptions)
         return result
     }
 
@@ -440,23 +492,66 @@ private func evaluateCopy(path: String, identity: RemovalIdentity, mode: Removal
         components: EmbeddedComponent.inventory(bundlePath: path),
         activity: probe.activity(of:),
         bundlePaths: Array(Set([path, resolved])),
-        hasSurvivor: { isHomeCopy && hasSurvivor(bundleID) })
-    if case .refused = result.components { return finish(.refused, .embeddedComponents) }
+        hasSurvivor: { isHomeCopy && hasSurvivor(bundleID) },
+        keptCopy: { keptCopy(path, bundleID) })
+    switch result.components {
+    case .refused:
+        return finish(.refused, .embeddedComponents)
+    case .keptElsewhere:
+        return finish(.refused, .keptCopyUsesComponents)
+    case .cleanup(let active):
+        switch probe.cleanupPlan(active: active, bundlePath: resolved, expectedTeamID: identity.expectedTeamID) {
+        case .refused(let problem):
+            result.cleanupProblem = problem
+            return finish(.refused, .componentNotVerified)
+        case .plan(let plan):
+            result.cleanupPlan = plan
+        }
+    case .none, .dormant, .siblingSurvives:
+        break
+    }
 
-    // 4. Who is running it.
+    // 4. Who is running it. Processes inside Contents/Library are the helpers and login
+    // items cleanup unloads: with RemovalRunningAppAction = wait only the app itself counts,
+    // or a copy whose login item always runs would wait forever.
     let running = processesInBundle(resolvedBundlePath: resolved)
     result.quitProcesses = running.map(\.description)
 
     if mode == .report { return finish(.candidate, nil) }
 
-    if !running.isEmpty {
-        if runningAction == .wait { return finish(.skipped, .appRunning) }
-        guard quit(running, bundlePath: resolved) else { return finish(.failed, .quitFailed) }
+    let background = resolved + "/Contents/Library/"
+    if runningAction == .wait, running.contains(where: { !$0.executable.hasPrefix(background) }) {
+        return finish(.skipped, .appRunning)
     }
 
-    // 5. Remove it.
+    // 5. Unload its active components first, so launchd doesn't relaunch what gets quit.
+    if let plan = result.cleanupPlan {
+        let stillLoaded = plan.bootouts.filter { !bootout($0) }
+        if !stillLoaded.isEmpty {
+            result.cleanupProblem = "still loaded: \(stillLoaded.joined(separator: ", "))"
+            return finish(.failed, .componentUnloadFailed)
+        }
+    }
+
+    let remaining = processesInBundle(resolvedBundlePath: resolved)
+    if !remaining.isEmpty {
+        guard quit(remaining, bundlePath: resolved) else { return finish(.failed, .quitFailed) }
+    }
+
+    // 6. Remove it, then the blessed helper files it installed. Only once the app is gone:
+    // if its removal fails, the helper reloads at the next boot and the app keeps working.
     if let failure = deleteBundle(path: path, state: &state, say: say) {
         return finish(.failed, failure)
+    }
+    for file in result.cleanupPlan?.deletions ?? [] {
+        do {
+            try FileManager.default.removeItem(atPath: file)
+        } catch where (error as NSError).code == NSFileNoSuchFileError {
+        } catch {
+            // Not retried: by a later pass the app may be reinstalled and the helper its own again.
+            say("⚠️ Removal: couldn't delete \(file): \(error.localizedDescription)")
+            result.cleanupLeftovers.append(file)
+        }
     }
     return finish(.removed, nil)
 }
@@ -559,7 +654,78 @@ final class ComponentActivityProbe {
         }
     }
 
-    private func isLoaded(_ service: String) -> Bool {
+    // MARK: Cleanup
+
+    /// The cleanup for a last copy whose active components are all cleanable.
+    func cleanupPlan(active: [EmbeddedComponent], bundlePath: String,
+                     expectedTeamID: String) -> ComponentCleanupPlanner.Result {
+        ComponentCleanupPlanner.plan(
+            active: active, expectedTeamID: expectedTeamID,
+            loadedServices: loadedServices(of:),
+            helperInstall: helperInstall(label:),
+            otherAppsShipping: { label in
+                // Scanned once per pass, so skip apps this pass has removed since.
+                (self.helperShippers[label] ?? [])
+                    .filter { realPath($0) != bundlePath && self.fm.fileExists(atPath: $0) }
+                    .map { ($0 as NSString).lastPathComponent }
+                    .sorted()
+            })
+    }
+
+    /// The launchctl targets where a component is loaded now.
+    func loadedServices(of component: EmbeddedComponent) -> [String] {
+        switch component.kind {
+        case .privilegedHelper, .launchDaemon:
+            let service = "system/\(component.identifier)"
+            return isLoaded(service) ? [service] : []
+        case .launchAgent, .loginItem:
+            return sessionUIDs.map { "gui/\($0)/\(component.identifier)" }.filter(isLoaded)
+        case .systemExtension, .unrecognized:
+            return []
+        }
+    }
+
+    private func helperInstall(label: String) -> PrivilegedHelperInstall {
+        let plistPath = PrivilegedHelperInstall.plistPath(label)
+        let toolPath = PrivilegedHelperInstall.toolPath(label)
+        let plist = NSDictionary(contentsOfFile: plistPath) as? [String: Any]
+        let program = (plist?["Program"] as? String) ?? (plist?["ProgramArguments"] as? [String])?.first
+        let toolExists = fm.fileExists(atPath: toolPath)
+        var toolTeamID: String?
+        if toolExists {
+            var staticCode: SecStaticCode?
+            var info: CFDictionary?
+            if SecStaticCodeCreateWithPath(URL(fileURLWithPath: toolPath) as CFURL, [], &staticCode) == errSecSuccess,
+               let staticCode,
+               SecStaticCodeCheckValidity(staticCode, [], nil) == errSecSuccess,
+               SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess {
+                toolTeamID = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
+            }
+        }
+        return PrivilegedHelperInstall(plistExists: fm.fileExists(atPath: plistPath), plistProgram: program,
+                                       toolExists: toolExists, toolTeamID: toolTeamID)
+    }
+
+    /// Blessed-helper label → the installed apps that ship it, from /Applications,
+    /// /Applications/Utilities and each home folder's Applications folder.
+    private lazy var helperShippers: [String: [String]] = {
+        var folders = ["/Applications", "/Applications/Utilities"]
+        let users = (try? fm.contentsOfDirectory(atPath: "/Users")) ?? []
+        folders += users.filter { !$0.hasPrefix(".") && $0 != "Shared" }.map { "/Users/\($0)/Applications" }
+
+        var shippers: [String: [String]] = [:]
+        for folder in folders {
+            for name in ((try? fm.contentsOfDirectory(atPath: folder)) ?? []) where name.hasSuffix(".app") {
+                let app = "\(folder)/\(name)"
+                for component in EmbeddedComponent.inventory(bundlePath: app) where component.kind == .privilegedHelper {
+                    shippers[component.identifier, default: []].append(app)
+                }
+            }
+        }
+        return shippers
+    }()
+
+    fileprivate func isLoaded(_ service: String) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = ["print", service]
@@ -577,6 +743,23 @@ final class ComponentActivityProbe {
     }
 }
 
+/// Boots out a launchd service. True once it's no longer loaded, however that came about
+/// (it may have exited on its own between the plan and now).
+private func bootout(_ service: String) -> Bool {
+    let result = SelfUpdate.runLaunchctl(["bootout", service])
+    let probe = ComponentActivityProbe()
+    for _ in 0..<10 {
+        if !probe.isLoaded(service) { return true }
+        Thread.sleep(forTimeInterval: 0.3)
+    }
+    Logger.log("⚠️ Removal: launchctl bootout \(service) exited \(result.status): \(result.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+    return false
+}
+
+private func bundleIdentifier(of path: String) -> String? {
+    (NSDictionary(contentsOfFile: "\(path)/Contents/Info.plist") as? [String: Any])?["CFBundleIdentifier"] as? String
+}
+
 private func isHomePath(_ path: String) -> Bool {
     path.hasPrefix("/Users/")
 }
@@ -584,12 +767,12 @@ private func isHomePath(_ path: String) -> Bool {
 /// Whether an /Applications copy, already evaluated this pass, is being kept and is the
 /// label's real app — so a home copy of the same app may go without its active components.
 /// Kept means refused for a reason that says nothing against its identity: out of scope
-/// (RemovalScope = homeFolder) or its own components are active. A copy that will be
-/// removed now or later (candidate, removed, skipped) doesn't count.
+/// (RemovalScope = homeFolder) or its own components block it. A copy that will be
+/// removed now or later (candidate, removed, skipped, failed) doesn't count.
 private func isSurvivor(path: String, result: CopyResult, expectedTeamID: String) -> Bool {
     guard path.hasPrefix("/Applications/"), result.outcome == .refused else { return false }
     switch result.reason {
-    case .embeddedComponents:
+    case .embeddedComponents, .keptCopyUsesComponents, .componentNotVerified:
         return true   // signature already verified before components were checked
     case .outsideScope:
         // Rejected on location before its signature was checked.
