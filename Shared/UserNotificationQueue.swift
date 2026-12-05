@@ -26,6 +26,8 @@ struct PatcherNotificationEvent: Codable {
         case applyFailed
         case blockingNotify    // informational: quit the app when convenient
         case blockingPrompt    // actionable: Quit & Update, or dismiss to skip
+        /// An app on RemovalLabels was removed.
+        case appRemoved
         /// Removes the delivered notification identified by `replaceID`.
         case withdraw
     }

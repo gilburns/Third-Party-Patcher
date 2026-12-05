@@ -39,6 +39,14 @@ struct PatcherScheduler {
             return
         }
 
+        // ── App removal ───────────────────────────────────────────────────────
+        // RemovalLabels: local-only and quick, so it runs every cycle ahead of the patch
+        // phases, with no network, battery, metered or Focus gating. patcher logs only
+        // what changed since the last pass.
+        if !prefs.removalLabelsConfigured.isEmpty {
+            _ = runSubcommandStatus("remove", args: ["--scheduled"], quiet: true)
+        }
+
         var state   = SchedulerState.load()
         let now     = Date()
         var dirty   = false
@@ -858,9 +866,13 @@ struct PatcherScheduler {
     /// Runs a patcher subcommand and returns its exit status (-1 if it couldn't be launched).
     /// `okStatuses` are nonzero exits that mean an expected outcome, not a failure — logged
     /// without the ❌ so they don't read as errors.
-    private func runSubcommandStatus(_ subcommand: String, args: [String] = [], okStatuses: Set<Int32> = []) -> Int32 {
+    /// `quiet` logs start and success only when verbose logging is on (for subcommands
+    /// that run every cycle); failures are always logged.
+    private func runSubcommandStatus(_ subcommand: String, args: [String] = [], okStatuses: Set<Int32> = [],
+                                     quiet: Bool = false) -> Int32 {
         let fullArgs = ([subcommand] + args).joined(separator: " ")
-        Logger.log("▶️ Running: patcher \(fullArgs)")
+        let note: (String) -> Void = quiet ? { Logger.verbose($0) } : { Logger.log($0) }
+        note("▶️ Running: patcher \(fullArgs)")
         let process = Process()
         process.executableURL = AppConstants.patcherBinaryURL
         process.arguments = [subcommand] + args
@@ -871,9 +883,9 @@ struct PatcherScheduler {
             activeChildProcess = nil
             let status = process.terminationStatus
             if status == 0 {
-                Logger.log("✅ patcher \(fullArgs) completed")
+                note("✅ patcher \(fullArgs) completed")
             } else if okStatuses.contains(status) {
-                Logger.log("✅ patcher \(fullArgs) completed (exit \(status))")
+                note("✅ patcher \(fullArgs) completed (exit \(status))")
             } else {
                 Logger.log("❌ patcher \(fullArgs) exited \(status)")
             }
@@ -964,6 +976,7 @@ struct PatcherScheduler {
                      || prefs.showScanCheckProgressDialog
                      || (prefs.quietApplyEnabled && prefs.quietApplyNotifications)
                      || prefs.applyNotificationsEnabled
+                     || (!prefs.removalLabels.isEmpty && prefs.removalMode == .remove && prefs.removalNotifyUser)
         if enabled {
             try? FileManager.default.createDirectory(
                 at: AppConstants.patcherNotificationQueueFolderURL,

@@ -237,7 +237,77 @@ struct Preferences {
     /// Example: "microsoftword zoom slack"
     var optionalLabels: [String] {
         guard let value = prefs["OptionalLabels"] as? String else { return [] }
-        return value.split(separator: " ").map(String.init).filter { !$0.isEmpty }
+        let removal = Set(removalLabelsExcludedFromPatching)
+        return value.split(separator: " ").map(String.init)
+            .filter { !$0.isEmpty && !removal.contains($0) }
+    }
+
+    // MARK: - App Removal
+
+    /// Space-separated list of label names whose apps are removed from the Mac instead of
+    /// patched, exactly as listed in RemovalLabels. Does not support wildcards. Use
+    /// `removalLabels` for the list that is acted on.
+    var removalLabelsConfigured: [String] {
+        guard let value = prefs["RemovalLabels"] as? String else { return [] }
+        var seen = Set<String>()
+        return value.split(separator: " ").map(String.init)
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// RemovalLabels minus Third Party Patcher's own label and any label also listed in
+    /// RequiredLabels (a required label would be reinstalled after every removal, so
+    /// RequiredLabels wins). These are the labels the removal pass evaluates.
+    var removalLabels: [String] {
+        let required = Set(requiredLabels)
+        return removalLabelsConfigured.filter { $0 != SelfUpdate.label && !required.contains($0) }
+    }
+
+    /// The removal labels taken out of patching: never scanned, staged, installed by
+    /// `ensure` or offered in Available Software. Empty in report mode, which only
+    /// observes — the labels are patched as before until RemovalMode is `remove`.
+    var removalLabelsExcludedFromPatching: [String] {
+        removalMode == .remove ? removalLabels : []
+    }
+
+    /// `report` (default): log and record what would be removed, remove nothing.
+    /// `remove`: remove the apps.
+    var removalMode: RemovalMode {
+        RemovalMode(preference: prefs["RemovalMode"] as? String)
+    }
+
+    /// `homeFolder` (default): only copies under /Users/<name>/ are removed.
+    /// `all`: copies in /Applications are removed too.
+    var removalScope: RemovalScope {
+        RemovalScope(preference: prefs["RemovalScope"] as? String)
+    }
+
+    /// What happens when an app to remove is running. `quit` (default) force-quits every
+    /// copy (in every user session) and removes it; `wait` leaves it and tries again on a
+    /// later cycle.
+    var removalRunningAppAction: RemovalRunningAppAction {
+        RemovalRunningAppAction(preference: prefs["RemovalRunningAppAction"] as? String)
+    }
+
+    /// Folders in users' home folders that removal leaves alone, as an array of paths
+    /// relative to each home folder ("GitHub", "Projects/Builds") or absolute. Normalized;
+    /// a single string is accepted as one entry.
+    var removalExcludedHomeFolders: [String] {
+        let raw: [String]
+        if let list = prefs["RemovalExcludedHomeFolders"] as? [String] {
+            raw = list
+        } else if let single = prefs["RemovalExcludedHomeFolders"] as? String {
+            raw = [single]
+        } else {
+            raw = []
+        }
+        var seen = Set<String>()
+        return raw.compactMap(RemovalPathPolicy.normalizedExcludedFolder)
+            .filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    /// When true (the default), the user is told with a notification that an app was removed.
+    var removalNotifyUser: Bool {
+        prefs["RemovalNotifyUser"] as? Bool ?? true
     }
 
     /// Whether PatcherMenu offers the Available Software button. Shown when OptionalLabels

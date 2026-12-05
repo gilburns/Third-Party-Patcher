@@ -90,6 +90,14 @@ extension WebhookDeviceInfo {
     }
 }
 
+/// Removal lines for the report, already worded ("Zoom — /Users/jo/Applications/zoom.us.app").
+/// Removal failures go in the report's failed list instead.
+struct WebhookRemovalLines {
+    var removed: [String] = []
+    var wouldRemove: [String] = []
+    var isEmpty: Bool { removed.isEmpty && wouldRemove.isEmpty }
+}
+
 struct WebhookLabelResult {
     let label: String
     let displayName: String
@@ -205,6 +213,7 @@ func sendWebhooks(
     device: WebhookDeviceInfo,
     successful: [WebhookLabelResult],
     failed: [WebhookLabelResult],
+    removals: WebhookRemovalLines = WebhookRemovalLines(),
     prefs: Preferences,
     title: String = "🔧 Third Party Patcher — Patch Report",
     forceTest: Bool = false
@@ -217,7 +226,7 @@ func sendWebhooks(
         switch featureLevel {
         case .disabled:                                        return
         case .failuresOnly where failed.isEmpty:               return
-        case .all where successful.isEmpty && failed.isEmpty:  return
+        case .all where successful.isEmpty && failed.isEmpty && removals.isEmpty:  return
         default: break
         }
     }
@@ -235,7 +244,7 @@ func sendWebhooks(
 
     if !teamsURL.isEmpty,
        let data = buildTeamsPayload(device: device, attrs: attrs,
-                                    successful: successful, failed: failed,
+                                    successful: successful, failed: failed, removals: removals,
                                     title: title, isTest: forceTest) {
         Logger.log("📣 Sending Teams webhook…")
         postWebhook(url: teamsURL, jsonData: data)
@@ -243,7 +252,7 @@ func sendWebhooks(
 
     if !slackURL.isEmpty,
        let data = buildSlackPayload(device: device, attrs: attrs,
-                                    successful: successful, failed: failed,
+                                    successful: successful, failed: failed, removals: removals,
                                     title: title, isTest: forceTest) {
         Logger.log("📣 Sending Slack webhook…")
         postWebhook(url: slackURL, jsonData: data)
@@ -311,14 +320,14 @@ func sendSelfServiceWebhook(label: String, prefs: Preferences) {
 
     if !teamsURL.isEmpty,
        let data = buildTeamsPayload(device: device, attrs: attrs,
-                                    successful: successful, failed: failed,
+                                    successful: successful, failed: failed, removals: WebhookRemovalLines(),
                                     title: title, isTest: false) {
         postWebhook(url: teamsURL, jsonData: data)
     }
 
     if !slackURL.isEmpty,
        let data = buildSlackPayload(device: device, attrs: attrs,
-                                    successful: successful, failed: failed,
+                                    successful: successful, failed: failed, removals: WebhookRemovalLines(),
                                     title: title, isTest: false) {
         postWebhook(url: slackURL, jsonData: data)
     }
@@ -381,6 +390,7 @@ private func buildTeamsPayload(
     attrs: [(title: String, value: String)],
     successful: [WebhookLabelResult],
     failed: [WebhookLabelResult],
+    removals: WebhookRemovalLines,
     title: String,
     isTest: Bool
 ) -> Data? {
@@ -465,6 +475,19 @@ private func buildTeamsPayload(
         ])
     }
 
+    // Removal sections
+    for (heading, lines) in [("🗑️  Removed", removals.removed), ("🔎  Would Remove (report mode)", removals.wouldRemove)]
+    where !lines.isEmpty {
+        body.append([
+            "type": "Container",
+            "separator": true,
+            "items": [
+                ["type": "TextBlock", "text": "\(heading) (\(lines.count))", "weight": "Bolder"],
+                ["type": "TextBlock", "text": lines.map { "• \($0)" }.joined(separator: "\n"), "wrap": true],
+            ] as [[String: Any]]
+        ])
+    }
+
     body.append([
         "type": "TextBlock",
         "text": "Sent: \(ISO8601DateFormatter().string(from: Date()))",
@@ -499,6 +522,7 @@ private func buildSlackPayload(
     attrs: [(title: String, value: String)],
     successful: [WebhookLabelResult],
     failed: [WebhookLabelResult],
+    removals: WebhookRemovalLines,
     title: String,
     isTest: Bool
 ) -> Data? {
@@ -558,6 +582,15 @@ private func buildSlackPayload(
         ])
     }
 
+    for (heading, lines) in [("🗑️ Removed", removals.removed), ("🔎 Would Remove (report mode)", removals.wouldRemove)]
+    where !lines.isEmpty {
+        blocks.append([
+            "type": "section",
+            "text": ["type": "mrkdwn",
+                     "text": "*\(heading) (\(lines.count))*\n\(lines.map { "• \($0)" }.joined(separator: "\n"))"]
+        ])
+    }
+
     blocks.append(["type": "divider"])
 
     blocks.append([
@@ -599,8 +632,20 @@ struct WebhookReportLog: Codable {
     var lastUpdated: String
     var stageFailures: [StageFailureEntry] = []
     var applyResults:  [ApplyResultEntry]  = []
+    /// App removal findings (RemovalLabels). Optional so logs written before removal
+    /// existed still decode.
+    var removals: [RemovalEntry]? = nil
 
-    var isEmpty: Bool { stageFailures.isEmpty && applyResults.isEmpty }
+    struct RemovalEntry: Codable {
+        let date: String
+        let label: String
+        let displayName: String
+        let path: String
+        let outcome: String
+        let reason: String?
+    }
+
+    var isEmpty: Bool { stageFailures.isEmpty && applyResults.isEmpty && (removals ?? []).isEmpty }
 
     static func empty() -> WebhookReportLog {
         let now = ISO8601DateFormatter().string(from: Date())
@@ -640,6 +685,19 @@ func appendWebhookStageFailure(label: String, displayName: String, reason: Strin
     } else {
         log.stageFailures.append(entry)
     }
+    log.lastUpdated = ISO8601DateFormatter().string(from: Date())
+    saveWebhookReportLog(log)
+}
+
+/// Records a removal finding: removed, would be removed (report mode), or failed.
+func appendWebhookRemoval(label: String, displayName: String, path: String,
+                          outcome: RemovalOutcome, reason: String?) {
+    var log = loadWebhookReportLog()
+    log.removals = (log.removals ?? []) + [WebhookReportLog.RemovalEntry(
+        date: ISO8601DateFormatter().string(from: Date()),
+        label: label, displayName: displayName, path: path,
+        outcome: outcome.rawValue, reason: reason
+    )]
     log.lastUpdated = ISO8601DateFormatter().string(from: Date())
     saveWebhookReportLog(log)
 }

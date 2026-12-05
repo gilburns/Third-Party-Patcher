@@ -13,7 +13,7 @@
 	<key>pfm_format_version</key>
 	<integer>1</integer>
 	<key>pfm_last_modified</key>
-	<date>2026-11-29T23:59:00Z</date>
+	<date>2026-12-04T23:59:00Z</date>
 	<key>pfm_platforms</key>
 	<array>
 		<string>macOS</string>
@@ -212,6 +212,15 @@ During a profile replacement, the system updates payloads with the same 'Payload
 					<string>GitHubToken</string>
 					<string>LabelTrackerFallbackEnabled</string>
 					<string>LabelTrackerURL</string>
+				</array>
+				<key>App Removal</key>
+				<array>
+					<string>RemovalLabels</string>
+					<string>RemovalMode</string>
+					<string>RemovalScope</string>
+					<string>RemovalExcludedHomeFolders</string>
+					<string>RemovalRunningAppAction</string>
+					<string>RemovalNotifyUser</string>
 				</array>
 				<key>Scheduling</key>
 				<array>
@@ -1313,6 +1322,141 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<string>string</string>
 			<key>pfm_value_placeholder</key>
 			<string>firefoxpkg amazonchime filezilla</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_description</key>
+			<string>Space-separated list of label names whose apps are removed from the Mac instead of patched. Does not support wildcards. Only self-contained, drag-installed apps are removed: pkg-installed labels, App Store copies, apps not signed by the label's expectedTeamID, and apps with embedded helpers, login items or system extensions are reported but never removed. A label also listed in RequiredLabels is not removed. Starts in report mode (see RemovalMode), which keeps patching the labels as before; in remove mode they are no longer patched or offered in Available Software.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/App-Removal</string>
+			<key>pfm_name</key>
+			<string>RemovalLabels</string>
+			<key>pfm_title</key>
+			<string>Removal Labels</string>
+			<key>pfm_type</key>
+			<string>string</string>
+			<key>pfm_value_placeholder</key>
+			<string>zoom spotify</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_default</key>
+			<string>report</string>
+			<key>pfm_description</key>
+			<string>'report' (default): log and record what would be removed, and remove nothing. 'remove': quit and remove the apps. Review 'patcherreport removals' in report mode before switching to remove.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/App-Removal</string>
+			<key>pfm_name</key>
+			<string>RemovalMode</string>
+			<key>pfm_range_list</key>
+			<array>
+				<string>report</string>
+				<string>remove</string>
+			</array>
+			<key>pfm_range_list_titles</key>
+			<array>
+				<string>Report only</string>
+				<string>Remove</string>
+			</array>
+			<key>pfm_title</key>
+			<string>Removal Mode</string>
+			<key>pfm_type</key>
+			<string>string</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_default</key>
+			<string>homeFolder</string>
+			<key>pfm_description</key>
+			<string>'homeFolder' (default): only copies under a user's home folder (/Users/&lt;name&gt;/, outside ~/Library) are removed. 'all': copies in /Applications are removed too. Removing from Desktop, Downloads or Documents requires Full Disk Access for patcher (PPPC).</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/App-Removal</string>
+			<key>pfm_name</key>
+			<string>RemovalScope</string>
+			<key>pfm_range_list</key>
+			<array>
+				<string>homeFolder</string>
+				<string>all</string>
+			</array>
+			<key>pfm_range_list_titles</key>
+			<array>
+				<string>Home folders only</string>
+				<string>Home folders and /Applications</string>
+			</array>
+			<key>pfm_title</key>
+			<string>Removal Scope</string>
+			<key>pfm_type</key>
+			<string>string</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_description</key>
+			<string>Folders in users' home folders that removal leaves alone. Each entry is a path relative to every user's home folder (for example 'GitHub' or 'Projects/Builds') or an absolute path. Copies at or below it are reported but never removed. Empty by default: copies anywhere in a home folder are removed, except in ~/Library. Copies inside a git working tree are always left alone.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/App-Removal</string>
+			<key>pfm_name</key>
+			<string>RemovalExcludedHomeFolders</string>
+			<key>pfm_subkeys</key>
+			<array>
+				<dict>
+					<key>pfm_description</key>
+					<string>A folder relative to each home folder, or an absolute path.</string>
+					<key>pfm_title</key>
+					<string>Folder</string>
+					<key>pfm_type</key>
+					<string>string</string>
+				</dict>
+			</array>
+			<key>pfm_title</key>
+			<string>Excluded Home Folders</string>
+			<key>pfm_type</key>
+			<string>array</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_default</key>
+			<string>quit</string>
+			<key>pfm_description</key>
+			<string>What happens when an app to remove is running. 'quit' (default): force-quit every copy, in every user session, without a prompt, then remove it. 'wait': leave it running and try again on a later cycle (every 10 minutes).</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/App-Removal</string>
+			<key>pfm_name</key>
+			<string>RemovalRunningAppAction</string>
+			<key>pfm_range_list</key>
+			<array>
+				<string>quit</string>
+				<string>wait</string>
+			</array>
+			<key>pfm_range_list_titles</key>
+			<array>
+				<string>Quit and remove</string>
+				<string>Wait until it isn't running</string>
+			</array>
+			<key>pfm_title</key>
+			<string>Running App Action</string>
+			<key>pfm_type</key>
+			<string>string</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_default</key>
+			<true/>
+			<key>pfm_description</key>
+			<string>When 'true', the user is told with a notification that an app was removed by their organization. Only applies when RemovalMode is 'remove'.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/App-Removal</string>
+			<key>pfm_name</key>
+			<string>RemovalNotifyUser</string>
+			<key>pfm_title</key>
+			<string>Notify User of Removal</string>
+			<key>pfm_type</key>
+			<string>boolean</string>
 		</dict>
 		<dict>
 			<key>pfm_app_min</key>

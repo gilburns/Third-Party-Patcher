@@ -17,6 +17,10 @@
       "comment": "Apply window side panel: one app the user deferred, and for how long",
       "extractionState": "manual"
     },
+    "%@ Removed": {
+      "comment": "Notification title: the app was removed because the organization doesn't allow it",
+      "extractionState": "manual"
+    },
     "%@ needs to be quit to apply an update. Please close it when convenient.": {
       "comment": "Notice message",
       "extractionState": "manual"
@@ -35,6 +39,10 @@
     },
     "%@ Updated": {
       "comment": "Notification title",
+      "extractionState": "manual"
+    },
+    "%@ was removed from this Mac by your organization.": {
+      "comment": "Notification body: an app the organization doesn't allow was removed",
       "extractionState": "manual"
     },
     "%@ was updated in the background.": {

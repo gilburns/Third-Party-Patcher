@@ -74,6 +74,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				ApplyPresenter.swift,
+				AppRemover.swift,
 				CachedDownload.swift,
 				DialogAppearance.swift,
 				DialogDemo.swift,
