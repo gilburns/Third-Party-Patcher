@@ -433,8 +433,25 @@ struct EmbeddedComponentPolicyTests {
         #expect(decide([helper, login], [:], survivor: false) == .dormant([helper, login]))
     }
 
-    @Test func activeComponentOnTheLastCopyIsRefused() {
-        #expect(decide([helper, login], [login: .active], survivor: false) == .refused(active: [login]))
+    @Test func activeCleanableComponentOnTheLastCopyIsCleanedUp() {
+        #expect(decide([helper, login], [login: .active], survivor: false) == .cleanup(active: [login]))
+    }
+
+    @Test func aKeptCopyElsewhereBlocksCleanup() {
+        let decision = EmbeddedComponentPolicy.decide(
+            components: [login], activity: { _ in .active }, bundlePaths: [path],
+            hasSurvivor: { false }, keptCopy: { "/Users/jo/GitHub/build/Foo.app" })
+        #expect(decision == .keptElsewhere(active: [login], keptCopy: "/Users/jo/GitHub/build/Foo.app"))
+    }
+
+    @Test func aSurvivorWinsOverCleanup() {
+        // The /Applications copy keeps using the helper: leave it, don't clean it up.
+        #expect(decide([helper], [helper: .active], survivor: true) == .siblingSurvives(active: [helper]))
+    }
+
+    @Test func unrecognizedActiveItemIsRefused() {
+        let odd = EmbeddedComponent(kind: .unrecognized, identifier: "LaunchAgents/ZoomUpdater.app")
+        #expect(decide([odd, login], [odd: .active, login: .active], survivor: false) == .refused(active: [odd, login]))
     }
 
     @Test func activeComponentWithASurvivorIsAllowed() {
@@ -478,5 +495,92 @@ struct EmbeddedComponentPolicyTests {
         decoder.dateDecodingStrategy = .iso8601
         let record = try decoder.decode(RemovalRecord.self, from: Data(json.utf8))
         #expect(record.components == nil)
+    }
+}
+
+struct ComponentCleanupPlannerTests {
+
+    let team = "ABCDE12345"
+    let helper = EmbeddedComponent(kind: .privilegedHelper, identifier: "com.foo.helper")
+    let daemon = EmbeddedComponent(kind: .launchDaemon, identifier: "com.foo.daemon")
+    let agent = EmbeddedComponent(kind: .launchAgent, identifier: "com.foo.agent")
+    let login = EmbeddedComponent(kind: .loginItem, identifier: "com.foo.login")
+
+    private let blessed = PrivilegedHelperInstall(
+        plistExists: true, plistProgram: "/Library/PrivilegedHelperTools/com.foo.helper",
+        toolExists: true, toolTeamID: "ABCDE12345")
+
+    private func plan(_ active: [EmbeddedComponent],
+                      helper install: PrivilegedHelperInstall? = nil,
+                      shippedBy others: [String] = []) -> ComponentCleanupPlanner.Result {
+        ComponentCleanupPlanner.plan(
+            active: active, expectedTeamID: team,
+            loadedServices: { component in
+                switch component.kind {
+                case .launchAgent, .loginItem: return ["gui/501/\(component.identifier)", "gui/502/\(component.identifier)"]
+                default: return ["system/\(component.identifier)"]
+                }
+            },
+            helperInstall: { _ in install ?? blessed },
+            otherAppsShipping: { _ in others })
+    }
+
+    @Test func unloadsJobsInEverySessionWhereLoaded() {
+        guard case .plan(let p) = plan([daemon, agent, login]) else { Issue.record("refused"); return }
+        #expect(p.bootouts == ["system/com.foo.daemon",
+                               "gui/501/com.foo.agent", "gui/502/com.foo.agent",
+                               "gui/501/com.foo.login", "gui/502/com.foo.login"])
+        #expect(p.deletions.isEmpty)
+    }
+
+    @Test func blessedHelperIsUnloadedAndDeleted() {
+        guard case .plan(let p) = plan([helper]) else { Issue.record("refused"); return }
+        #expect(p.bootouts == ["system/com.foo.helper"])
+        #expect(p.deletions == ["/Library/PrivilegedHelperTools/com.foo.helper",
+                                "/Library/LaunchDaemons/com.foo.helper.plist"])
+    }
+
+    @Test func sharedHelperIsLeftInPlace() {
+        guard case .plan(let p) = plan([helper], shippedBy: ["Firefox.app"]) else { Issue.record("refused"); return }
+        #expect(p.bootouts.isEmpty)
+        #expect(p.deletions.isEmpty)
+        #expect(p.sharedHelpers == ["privileged helper com.foo.helper (also in Firefox.app)"])
+    }
+
+    @Test func helperWithAnotherTeamIDIsRefused() {
+        var other = blessed
+        other.toolTeamID = "ZZZZZ99999"
+        #expect(plan([helper], helper: other) == .refused("/Library/PrivilegedHelperTools/com.foo.helper is not validly signed by Team ID ABCDE12345"))
+    }
+
+    @Test func unsignedHelperIsRefused() {
+        var unsigned = blessed
+        unsigned.toolTeamID = nil
+        guard case .refused = plan([helper], helper: unsigned) else { Issue.record("not refused"); return }
+    }
+
+    @Test func plistRunningSomethingElseIsRefused() {
+        var elsewhere = blessed
+        elsewhere.plistProgram = "/usr/local/bin/foo"
+        guard case .refused = plan([helper], helper: elsewhere) else { Issue.record("not refused"); return }
+    }
+
+    @Test func onlyWhatExistsIsDeleted() {
+        let plistOnly = PrivilegedHelperInstall(plistExists: true,
+                                                plistProgram: "/Library/PrivilegedHelperTools/com.foo.helper",
+                                                toolExists: false, toolTeamID: nil)
+        guard case .plan(let p) = plan([helper], helper: plistOnly) else { Issue.record("refused"); return }
+        #expect(p.deletions == ["/Library/LaunchDaemons/com.foo.helper.plist"])
+    }
+
+    @Test func refusesComponentsItCantClean() {
+        let ext = EmbeddedComponent(kind: .systemExtension, identifier: "com.foo.ext")
+        guard case .refused = plan([login, ext]) else { Issue.record("not refused"); return }
+    }
+
+    @Test func describesPlannedAndDoneSteps() {
+        let p = ComponentCleanupPlan(bootouts: ["system/x"], deletions: ["/Library/LaunchDaemons/x.plist"])
+        #expect(p.describe(done: false) == "would unload system/x; would delete /Library/LaunchDaemons/x.plist")
+        #expect(p.describe(done: true) == "unloaded system/x; deleted /Library/LaunchDaemons/x.plist")
     }
 }

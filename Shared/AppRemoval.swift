@@ -6,10 +6,10 @@
 //  The removal pass itself (signature checks, quitting, deleting) lives in
 //  patcher/AppRemover.swift.
 //
-//  Phase 1 removes self-contained, drag-installed app bundles only. Anything a pkg
-//  installed, anything whose embedded helpers, login items or system extensions are active
-//  outside the bundle (unless a kept /Applications copy still uses them), and anything
-//  whose signature doesn't match the label's Team ID is refused and reported instead.
+//  Phase 1 removes drag-installed app bundles. Active launchd helpers and login items are
+//  unloaded with the last copy, and blessed helpers deleted; a kept /Applications copy keeps
+//  them instead. Anything a pkg installed, an active system extension, and anything whose
+//  signature doesn't match the label's Team ID is refused and reported instead.
 //
 
 import Foundation
@@ -403,7 +403,7 @@ enum ComponentActivity: Equatable {
 }
 
 /// Decides what embedded components mean for removing one copy of an app. Pure: the
-/// caller supplies each component's activity and whether a kept copy survives.
+/// caller supplies each component's activity and which other copies are kept.
 enum EmbeddedComponentPolicy {
 
     enum Decision: Equatable {
@@ -414,8 +414,14 @@ enum EmbeddedComponentPolicy {
         /// Some are active, but a kept /Applications copy of the same app uses them: remove
         /// only this copy and leave them registered.
         case siblingSurvives(active: [EmbeddedComponent])
-        /// Some are active and this is the last copy (or one activated a system extension
-        /// that this copy owns): refused.
+        /// Some are active and this is the last copy: unload and delete them along with the
+        /// app (see `ComponentCleanupPlanner`).
+        case cleanup(active: [EmbeddedComponent])
+        /// Some are active and another copy that removal leaves alone (an excluded folder, a
+        /// git working tree, ~/Library…) may still use them: refused.
+        case keptElsewhere(active: [EmbeddedComponent], keptCopy: String)
+        /// Some can't be cleaned up (an activated system extension, an unrecognized item):
+        /// refused.
         case refused(active: [EmbeddedComponent])
     }
 
@@ -424,10 +430,13 @@ enum EmbeddedComponentPolicy {
     ///     extension's origin against.
     ///   - hasSurvivor: whether a verified /Applications copy of the same app is being kept.
     ///     Only asked when something is active, since checking it can mean a signature check.
+    ///   - keptCopy: another copy of the same app that removal leaves in place, if any.
+    ///     Only asked before cleaning up.
     static func decide(components: [EmbeddedComponent],
                        activity: (EmbeddedComponent) -> ComponentActivity,
                        bundlePaths: [String],
-                       hasSurvivor: () -> Bool) -> Decision {
+                       hasSurvivor: () -> Bool,
+                       keptCopy: () -> String? = { nil }) -> Decision {
         guard !components.isEmpty else { return .none }
         let observed = components.map { ($0, activity($0)) }
         let active = observed.filter { $0.1 != .dormant }
@@ -445,7 +454,118 @@ enum EmbeddedComponentPolicy {
         }
         let activeComponents = active.map(\.0)
         if !ownsActiveExtension && hasSurvivor() { return .siblingSurvives(active: activeComponents) }
-        return .refused(active: activeComponents)
+        guard activeComponents.allSatisfy(\.kind.isCleanable) else { return .refused(active: activeComponents) }
+        if let kept = keptCopy() { return .keptElsewhere(active: activeComponents, keptCopy: kept) }
+        return .cleanup(active: activeComponents)
+    }
+}
+
+extension EmbeddedComponent.Kind {
+    /// Whether removal can take it down along with the app: a launchd job it can boot out,
+    /// and for a blessed helper, files it can delete. A system extension can only be
+    /// deactivated by its own app; an unrecognized item can't be identified.
+    var isCleanable: Bool {
+        switch self {
+        case .privilegedHelper, .launchDaemon, .launchAgent, .loginItem: return true
+        case .systemExtension, .unrecognized: return false
+        }
+    }
+}
+
+// MARK: - Component cleanup
+
+/// What's installed for a blessed (SMJobBless) helper label.
+struct PrivilegedHelperInstall: Equatable {
+    var plistExists: Bool
+    /// `Program`, else `ProgramArguments[0]`, from /Library/LaunchDaemons/<label>.plist.
+    var plistProgram: String?
+    var toolExists: Bool
+    /// Team ID of /Library/PrivilegedHelperTools/<label> when its signature is valid; nil
+    /// when it's unsigned, invalid or missing.
+    var toolTeamID: String?
+
+    static func plistPath(_ label: String) -> String { "/Library/LaunchDaemons/\(label).plist" }
+    static func toolPath(_ label: String) -> String { "/Library/PrivilegedHelperTools/\(label)" }
+}
+
+/// The steps that take an app's active components down with its last copy.
+struct ComponentCleanupPlan: Equatable {
+    /// launchctl service targets to boot out before the app is quit, so nothing relaunches
+    /// it: "system/<label>", "gui/<uid>/<label>".
+    var bootouts: [String] = []
+    /// Files to delete once the bundle is gone: a blessed helper's tool and plist.
+    var deletions: [String] = []
+    /// Helpers left in place because another installed app ships the same label.
+    var sharedHelpers: [String] = []
+
+    var isEmpty: Bool { bootouts.isEmpty && deletions.isEmpty && sharedHelpers.isEmpty }
+
+    /// One clause per kind of step, for the log.
+    func describe(done: Bool) -> String {
+        var parts: [String] = []
+        if !bootouts.isEmpty {
+            parts.append("\(done ? "unloaded" : "would unload") \(bootouts.joined(separator: ", "))")
+        }
+        if !deletions.isEmpty {
+            parts.append("\(done ? "deleted" : "would delete") \(deletions.joined(separator: ", "))")
+        }
+        if !sharedHelpers.isEmpty {
+            parts.append("left shared \(sharedHelpers.joined(separator: ", "))")
+        }
+        return parts.joined(separator: "; ")
+    }
+}
+
+/// Builds the cleanup for a copy whose active components are all cleanable. Pure: the
+/// caller supplies what is loaded and installed.
+enum ComponentCleanupPlanner {
+
+    enum Result: Equatable {
+        case plan(ComponentCleanupPlan)
+        /// Something installed under the app's labels isn't verifiably the app's: the copy is
+        /// refused and nothing is touched.
+        case refused(String)
+    }
+
+    /// - Parameters:
+    ///   - loadedServices: the launchctl targets where a component is loaded right now.
+    ///   - helperInstall: what's installed for a blessed helper label.
+    ///   - otherAppsShipping: other installed apps that ship a helper label (not this copy).
+    static func plan(active: [EmbeddedComponent], expectedTeamID: String,
+                     loadedServices: (EmbeddedComponent) -> [String],
+                     helperInstall: (String) -> PrivilegedHelperInstall,
+                     otherAppsShipping: (String) -> [String]) -> Result {
+        var plan = ComponentCleanupPlan()
+        for component in active {
+            switch component.kind {
+            case .launchDaemon, .launchAgent, .loginItem:
+                plan.bootouts += loadedServices(component)
+
+            case .privilegedHelper:
+                let label = component.identifier
+                // Firefox and Thunderbird both ship org.mozilla.updater: the other app still needs it.
+                let others = otherAppsShipping(label)
+                if !others.isEmpty {
+                    plan.sharedHelpers.append("\(component.description) (also in \(others.joined(separator: ", ")))")
+                    continue
+                }
+                let install = helperInstall(label)
+                let toolPath = PrivilegedHelperInstall.toolPath(label)
+                if install.plistExists, install.plistProgram != toolPath {
+                    return .refused("\(PrivilegedHelperInstall.plistPath(label)) runs \(install.plistProgram ?? "nothing readable"), not \(toolPath)")
+                }
+                if install.toolExists, install.toolTeamID != expectedTeamID {
+                    return .refused("\(toolPath) is not validly signed by Team ID \(expectedTeamID)")
+                }
+                plan.bootouts += loadedServices(component)
+                if install.toolExists { plan.deletions.append(toolPath) }
+                if install.plistExists { plan.deletions.append(PrivilegedHelperInstall.plistPath(label)) }
+
+            case .systemExtension, .unrecognized:
+                return .refused("\(component.description) can't be cleaned up")
+            }
+        }
+        return .plan(plan)
     }
 }
 
@@ -478,6 +598,7 @@ enum RemovalReason: String, Codable {
     case appStore
     case unsigned, signatureInvalid, teamIDMismatch
     case embeddedComponents
+    case keptCopyUsesComponents, componentNotVerified, componentUnloadFailed
     case appRunning
     case permissionDenied
     case deleteFailed
@@ -522,7 +643,10 @@ enum RemovalReason: String, Codable {
         case .unsigned:           return "not signed with a Team ID"
         case .signatureInvalid:   return "its code signature is invalid"
         case .teamIDMismatch:     return "signed by a different Team ID than the label expects"
-        case .embeddedComponents: return "has helpers, login items or system extensions active outside the app that removing the app alone would leave behind"
+        case .embeddedComponents: return "has a system extension or unrecognized item active outside the app that removal can't take down with it"
+        case .keptCopyUsesComponents: return "its helpers or login items are active, and another copy that removal leaves alone may still use them"
+        case .componentNotVerified: return "a helper installed under its label isn't verifiably this app's, so it is left alone"
+        case .componentUnloadFailed: return "its helpers or login items could not be unloaded"
         case .appRunning:         return "running (RemovalRunningAppAction = wait)"
         case .permissionDenied:   return "permission denied — grant patcher Full Disk Access with a PPPC profile"
         case .deleteFailed:       return "could not be deleted"
@@ -553,6 +677,9 @@ struct RemovalRecord: Codable, Equatable {
     /// Embedded components that decided the outcome: the dormant ones of a removed copy,
     /// the ones a kept copy still uses, or the active ones that refused it.
     var components: [String]?
+    /// What was done to those components with the app: launchd jobs unloaded, helper files
+    /// deleted, shared helpers left in place.
+    var cleanup: [String]?
 }
 
 enum RemovalHistory {
