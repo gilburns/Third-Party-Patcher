@@ -7,8 +7,9 @@
 //  patcher/AppRemover.swift.
 //
 //  Phase 1 removes self-contained, drag-installed app bundles only. Anything a pkg
-//  installed, anything with embedded helpers or system extensions, and anything whose
-//  signature doesn't match the label's Team ID is refused and reported instead.
+//  installed, anything whose embedded helpers, login items or system extensions are active
+//  outside the bundle (unless a kept /Applications copy still uses them), and anything
+//  whose signature doesn't match the label's Team ID is refused and reported instead.
 //
 
 import Foundation
@@ -297,6 +298,157 @@ struct RemovalIdentity: Codable, Equatable {
     }
 }
 
+// MARK: - Embedded components
+
+/// Something an app keeps in Contents/Library that the system can run apart from the app.
+/// Shipping one isn't a reason to refuse removal; one that is active outside the bundle is.
+struct EmbeddedComponent: Hashable {
+    enum Kind: String {
+        /// Contents/Library/SystemExtensions/*.systemextension
+        case systemExtension = "system extension"
+        /// Contents/Library/LaunchServices/<label> (SMJobBless), installed into
+        /// /Library/PrivilegedHelperTools with a plist in /Library/LaunchDaemons.
+        case privilegedHelper = "privileged helper"
+        /// Contents/Library/LaunchDaemons/*.plist (SMAppService.daemon)
+        case launchDaemon = "launch daemon"
+        /// Contents/Library/LaunchAgents/*.plist (SMAppService.agent)
+        case launchAgent = "launch agent"
+        /// Contents/Library/LoginItems/*.app (SMLoginItemSetEnabled / SMAppService.loginItem)
+        case loginItem = "login item"
+        /// An item whose label or bundle ID couldn't be read: always treated as active.
+        case unrecognized = "unrecognized item"
+    }
+
+    let kind: Kind
+    /// Bundle ID (system extension, login item), launchd label (helper, daemon, agent), or
+    /// the item's path inside Contents/Library (unrecognized).
+    let identifier: String
+
+    var description: String { "\(kind.rawValue) \(identifier)" }
+
+    static let folders = ["SystemExtensions", "LaunchServices", "LoginItems", "LaunchDaemons", "LaunchAgents"]
+
+    /// The components in a bundle's Contents/Library. Reads files only; whether each one
+    /// is active is a separate question (see `EmbeddedComponentPolicy`).
+    static func inventory(bundlePath: String, fileManager fm: FileManager = .default) -> [EmbeddedComponent] {
+        let library = "\(bundlePath)/Contents/Library"
+        func items(_ folder: String) -> [String] {
+            ((try? fm.contentsOfDirectory(atPath: "\(library)/\(folder)")) ?? [])
+                .filter { !$0.hasPrefix(".") }.sorted()
+        }
+        func plist(_ path: String) -> [String: Any]? {
+            NSDictionary(contentsOfFile: path) as? [String: Any]
+        }
+        func bundleID(_ bundle: String) -> String? {
+            let id = plist("\(bundle)/Contents/Info.plist")?["CFBundleIdentifier"] as? String
+            return (id?.isEmpty ?? true) ? nil : id
+        }
+        func unrecognized(_ folder: String, _ name: String) -> EmbeddedComponent {
+            EmbeddedComponent(kind: .unrecognized, identifier: "\(folder)/\(name)")
+        }
+
+        var found: [EmbeddedComponent] = []
+
+        for name in items("SystemExtensions") {
+            if name.hasSuffix(".systemextension"), let id = bundleID("\(library)/SystemExtensions/\(name)") {
+                found.append(EmbeddedComponent(kind: .systemExtension, identifier: id))
+            } else {
+                found.append(unrecognized("SystemExtensions", name))
+            }
+        }
+
+        // A blessed helper's file name is its launchd label. SMPrivilegedExecutables names
+        // the same labels; any it adds are checked too.
+        var helpers = items("LaunchServices")
+        if !helpers.isEmpty,
+           let declared = plist("\(bundlePath)/Contents/Info.plist")?["SMPrivilegedExecutables"] as? [String: Any] {
+            helpers += declared.keys.sorted().filter { !helpers.contains($0) }
+        }
+        found += helpers.map { EmbeddedComponent(kind: .privilegedHelper, identifier: $0) }
+
+        // Plists name the jobs; anything else in these folders is a program a plist runs.
+        // A folder with no readable plist at all can't be identified, so it counts as active.
+        for (folder, kind) in [("LaunchDaemons", Kind.launchDaemon), ("LaunchAgents", Kind.launchAgent)] {
+            let names = items(folder)
+            let plists = names.filter { $0.lowercased().hasSuffix(".plist") }
+            for name in plists {
+                if let label = plist("\(library)/\(folder)/\(name)")?["Label"] as? String, !label.isEmpty {
+                    found.append(EmbeddedComponent(kind: kind, identifier: label))
+                } else {
+                    found.append(unrecognized(folder, name))
+                }
+            }
+            if plists.isEmpty { found += names.map { unrecognized(folder, $0) } }
+        }
+
+        for name in items("LoginItems") {
+            if name.hasSuffix(".app"), let id = bundleID("\(library)/LoginItems/\(name)") {
+                found.append(EmbeddedComponent(kind: .loginItem, identifier: id))
+            } else {
+                found.append(unrecognized("LoginItems", name))
+            }
+        }
+        return found
+    }
+}
+
+/// Whether a component is running or registered outside the bundle right now.
+enum ComponentActivity: Equatable {
+    /// Not installed, loaded or activated: removing the bundle leaves nothing behind.
+    case dormant
+    case active
+    /// An activated system extension, with the paths of the app copies that activated it
+    /// (`originPath` in /Library/SystemExtensions/db.plist). Empty when unknown.
+    case activatedSystemExtension(origins: [String])
+}
+
+/// Decides what embedded components mean for removing one copy of an app. Pure: the
+/// caller supplies each component's activity and whether a kept copy survives.
+enum EmbeddedComponentPolicy {
+
+    enum Decision: Equatable {
+        /// The bundle ships no components.
+        case none
+        /// It ships components, but none is active: removable as a plain app.
+        case dormant([EmbeddedComponent])
+        /// Some are active, but a kept /Applications copy of the same app uses them: remove
+        /// only this copy and leave them registered.
+        case siblingSurvives(active: [EmbeddedComponent])
+        /// Some are active and this is the last copy (or one activated a system extension
+        /// that this copy owns): refused.
+        case refused(active: [EmbeddedComponent])
+    }
+
+    /// - Parameters:
+    ///   - bundlePaths: the copy's path as found and as resolved, to match a system
+    ///     extension's origin against.
+    ///   - hasSurvivor: whether a verified /Applications copy of the same app is being kept.
+    ///     Only asked when something is active, since checking it can mean a signature check.
+    static func decide(components: [EmbeddedComponent],
+                       activity: (EmbeddedComponent) -> ComponentActivity,
+                       bundlePaths: [String],
+                       hasSurvivor: () -> Bool) -> Decision {
+        guard !components.isEmpty else { return .none }
+        let observed = components.map { ($0, activity($0)) }
+        let active = observed.filter { $0.1 != .dormant }
+        guard !active.isEmpty else { return .dormant(components) }
+
+        // An activated system extension keeps running from its copy in /Library/SystemExtensions,
+        // and only the app that activated it can deactivate it. If that's this copy — or it
+        // can't be told — removing this copy would orphan it, survivor or not.
+        let ownsActiveExtension = active.contains { component, state in
+            guard component.kind == .systemExtension else { return false }
+            guard case .activatedSystemExtension(let origins) = state, !origins.isEmpty else { return true }
+            return origins.contains { origin in
+                bundlePaths.contains { origin.hasPrefix(($0.hasSuffix("/") ? $0 : $0 + "/")) }
+            }
+        }
+        let activeComponents = active.map(\.0)
+        if !ownsActiveExtension && hasSurvivor() { return .siblingSurvives(active: activeComponents) }
+        return .refused(active: activeComponents)
+    }
+}
+
 // MARK: - Outcomes
 
 /// What happened to one app bundle on one removal pass. Recorded in Removal/history.json
@@ -370,7 +522,7 @@ enum RemovalReason: String, Codable {
         case .unsigned:           return "not signed with a Team ID"
         case .signatureInvalid:   return "its code signature is invalid"
         case .teamIDMismatch:     return "signed by a different Team ID than the label expects"
-        case .embeddedComponents: return "contains helpers, login items or system extensions that removing the app alone would leave behind"
+        case .embeddedComponents: return "has helpers, login items or system extensions active outside the app that removing the app alone would leave behind"
         case .appRunning:         return "running (RemovalRunningAppAction = wait)"
         case .permissionDenied:   return "permission denied — grant patcher Full Disk Access with a PPPC profile"
         case .deleteFailed:       return "could not be deleted"
@@ -398,6 +550,9 @@ struct RemovalRecord: Codable, Equatable {
     var homeOwner: String?
     /// Processes quit to remove it.
     var quitProcesses: [String]?
+    /// Embedded components that decided the outcome: the dormant ones of a removed copy,
+    /// the ones a kept copy still uses, or the active ones that refused it.
+    var components: [String]?
 }
 
 enum RemovalHistory {

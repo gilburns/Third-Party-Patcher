@@ -327,3 +327,156 @@ struct RemovalVerifyBundleTests {
         #expect(processesInBundle(resolvedBundlePath: "/nonexistent/Nothing.app").isEmpty)
     }
 }
+
+// MARK: - Embedded components
+
+struct EmbeddedComponentInventoryTests {
+
+    /// Builds a fake bundle in a temp folder. `files` maps a path inside Contents/Library to
+    /// a plist dictionary (written as a plist) or nil (an empty folder or plain file).
+    private func makeBundle(_ files: [String: [String: Any]?], infoPlist: [String: Any] = [:]) throws -> String {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("EmbeddedComponentTests-\(UUID().uuidString)/Foo.app")
+        let fm = FileManager.default
+        try fm.createDirectory(at: root.appendingPathComponent("Contents/Library"), withIntermediateDirectories: true)
+        (infoPlist as NSDictionary).write(to: root.appendingPathComponent("Contents/Info.plist"), atomically: true)
+        for (relative, contents) in files {
+            let url = root.appendingPathComponent("Contents/Library/\(relative)")
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let contents {
+                (contents as NSDictionary).write(to: url, atomically: true)
+            } else if relative.hasSuffix(".app") || relative.hasSuffix(".systemextension") {
+                try fm.createDirectory(at: url, withIntermediateDirectories: true)
+            } else {
+                fm.createFile(atPath: url.path, contents: Data())
+            }
+        }
+        return root.path
+    }
+
+    @Test func noLibraryFoldersMeansNoComponents() throws {
+        let bundle = try makeBundle([:])
+        #expect(EmbeddedComponent.inventory(bundlePath: bundle).isEmpty)
+    }
+
+    @Test func identifiesEachKind() throws {
+        let bundle = try makeBundle([
+            "SystemExtensions/x.systemextension/Contents/Info.plist": ["CFBundleIdentifier": "com.foo.ext"],
+            "LaunchServices/com.foo.helper": nil,
+            "LaunchDaemons/d.plist": ["Label": "com.foo.daemon"],
+            "LaunchAgents/a.plist": ["Label": "com.foo.agent"],
+            "LoginItems/Helper.app/Contents/Info.plist": ["CFBundleIdentifier": "com.foo.login"],
+        ])
+        let found = Set(EmbeddedComponent.inventory(bundlePath: bundle))
+        #expect(found == [
+            EmbeddedComponent(kind: .systemExtension, identifier: "com.foo.ext"),
+            EmbeddedComponent(kind: .privilegedHelper, identifier: "com.foo.helper"),
+            EmbeddedComponent(kind: .launchDaemon, identifier: "com.foo.daemon"),
+            EmbeddedComponent(kind: .launchAgent, identifier: "com.foo.agent"),
+            EmbeddedComponent(kind: .loginItem, identifier: "com.foo.login"),
+        ])
+    }
+
+    @Test func programsNextToPlistsAreNotSeparateComponents() throws {
+        // Teams keeps the agent's executable beside its plist.
+        let bundle = try makeBundle([
+            "LaunchAgents/com.foo.agent": nil,
+            "LaunchAgents/com.foo.agent.plist": ["Label": "com.foo.agent"],
+        ])
+        #expect(EmbeddedComponent.inventory(bundlePath: bundle)
+                == [EmbeddedComponent(kind: .launchAgent, identifier: "com.foo.agent")])
+    }
+
+    @Test func unreadableItemsAreUnrecognized() throws {
+        // Zoom ships an app (no plist) in LaunchAgents; a plist without a Label can't be checked either.
+        let bundle = try makeBundle([
+            "LaunchAgents/ZoomUpdater.app": nil,
+            "LaunchDaemons/broken.plist": ["Program": "/x"],
+            "LoginItems/Nameless.app": nil,
+        ])
+        let kinds = EmbeddedComponent.inventory(bundlePath: bundle).map(\.kind)
+        #expect(kinds == [.unrecognized, .unrecognized, .unrecognized])
+    }
+
+    @Test func declaredPrivilegedExecutablesAreAdded() throws {
+        let bundle = try makeBundle(["LaunchServices/com.foo.helper": nil],
+                                    infoPlist: ["SMPrivilegedExecutables": ["com.foo.helper": "x", "com.foo.other": "y"]])
+        #expect(EmbeddedComponent.inventory(bundlePath: bundle).map(\.identifier) == ["com.foo.helper", "com.foo.other"])
+    }
+
+    @Test func dotFilesAreIgnored() throws {
+        let bundle = try makeBundle(["LoginItems/.DS_Store": nil])
+        #expect(EmbeddedComponent.inventory(bundlePath: bundle).isEmpty)
+    }
+}
+
+struct EmbeddedComponentPolicyTests {
+
+    let path = "/Users/jo/Applications/Foo.app"
+    let helper = EmbeddedComponent(kind: .privilegedHelper, identifier: "com.foo.helper")
+    let login = EmbeddedComponent(kind: .loginItem, identifier: "com.foo.login")
+    let ext = EmbeddedComponent(kind: .systemExtension, identifier: "com.foo.ext")
+
+    private func decide(_ components: [EmbeddedComponent],
+                        _ activity: [EmbeddedComponent: ComponentActivity],
+                        survivor: Bool) -> EmbeddedComponentPolicy.Decision {
+        EmbeddedComponentPolicy.decide(components: components,
+                                       activity: { activity[$0] ?? .dormant },
+                                       bundlePaths: [path], hasSurvivor: { survivor })
+    }
+
+    @Test func noComponents() {
+        #expect(decide([], [:], survivor: false) == .none)
+    }
+
+    @Test func dormantComponentsDontBlockRemoval() {
+        #expect(decide([helper, login], [:], survivor: false) == .dormant([helper, login]))
+    }
+
+    @Test func activeComponentOnTheLastCopyIsRefused() {
+        #expect(decide([helper, login], [login: .active], survivor: false) == .refused(active: [login]))
+    }
+
+    @Test func activeComponentWithASurvivorIsAllowed() {
+        #expect(decide([helper, login], [helper: .active], survivor: true) == .siblingSurvives(active: [helper]))
+    }
+
+    @Test func survivorIsOnlyAskedWhenSomethingIsActive() {
+        var asked = false
+        _ = EmbeddedComponentPolicy.decide(components: [helper], activity: { _ in .dormant },
+                                           bundlePaths: [path], hasSurvivor: { asked = true; return true })
+        #expect(!asked)
+    }
+
+    @Test func extensionActivatedFromThisCopyBlocksTheSiblingRule() {
+        let activity: [EmbeddedComponent: ComponentActivity] =
+            [ext: .activatedSystemExtension(origins: ["\(path)/Contents/Library/SystemExtensions/x.systemextension"])]
+        #expect(decide([ext], activity, survivor: true) == .refused(active: [ext]))
+    }
+
+    @Test func extensionActivatedFromAnotherCopyAllowsTheSiblingRule() {
+        let activity: [EmbeddedComponent: ComponentActivity] =
+            [ext: .activatedSystemExtension(origins: ["/Applications/Foo.app/Contents/Library/SystemExtensions/x.systemextension"])]
+        #expect(decide([ext], activity, survivor: true) == .siblingSurvives(active: [ext]))
+        #expect(decide([ext], activity, survivor: false) == .refused(active: [ext]))
+    }
+
+    @Test func extensionWithUnknownOriginBlocksTheSiblingRule() {
+        #expect(decide([ext], [ext: .activatedSystemExtension(origins: [])], survivor: true) == .refused(active: [ext]))
+    }
+
+    @Test func originMatchIsByWholePathComponent() {
+        // /Users/jo/Applications/Foo.app must not match /Users/jo/Applications/Foo.app2/…
+        let activity: [EmbeddedComponent: ComponentActivity] =
+            [ext: .activatedSystemExtension(origins: ["\(path)2/Contents/Library/SystemExtensions/x.systemextension"])]
+        #expect(decide([ext], activity, survivor: true) == .siblingSurvives(active: [ext]))
+    }
+
+    @Test func recordWithoutComponentsStillDecodes() throws {
+        let json = #"{"date":"2026-12-01T00:00:00Z","label":"foo","name":"Foo","path":"/Applications/Foo.app","outcome":"removed","mode":"remove"}"#
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let record = try decoder.decode(RemovalRecord.self, from: Data(json.utf8))
+        #expect(record.components == nil)
+    }
+}

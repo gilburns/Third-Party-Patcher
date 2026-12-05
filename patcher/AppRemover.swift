@@ -95,6 +95,7 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
     let labelsVersion = loadEffectiveLabelsVersion()
     let homes = userHomeFolders()
     let excludedHomeFolders = prefs.removalExcludedHomeFolders
+    let probe = ComponentActivityProbe()
 
     for label in labels {
         // Resolved before the cleanup below: the label's last Discovered/Scanned plist is
@@ -136,15 +137,34 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
             state.labelRefusals[label] = nil
         }
 
+        // /Applications copies first: a home copy whose embedded components are active may
+        // still be removed when a verified /Applications copy is kept (see `isSurvivor`).
         let found = findAppCopies(bundleName: identity.bundleName, homes: homes)
+        let ordered = found.filter { !isHomePath($0) } + found.filter { isHomePath($0) }
         var seen = Set<String>()
+        var applicationsResults: [(path: String, result: CopyResult)] = []
+        var verifiedSurvivors: [String: Bool] = [:]
 
-        for path in found {
+        func hasSurvivor(bundleID: String?) -> Bool {
+            guard let bundleID else { return false }
+            return applicationsResults.contains { entry in
+                guard entry.result.record.bundleID == bundleID else { return false }
+                if let known = verifiedSurvivors[entry.path] { return known }
+                let kept = isSurvivor(path: entry.path, result: entry.result,
+                                      expectedTeamID: identity.expectedTeamID)
+                verifiedSurvivors[entry.path] = kept
+                return kept
+            }
+        }
+
+        for path in ordered {
             seen.insert(path)
             let result = evaluateCopy(path: path, identity: identity, mode: mode, scope: scope,
                                       runningAction: prefs.removalRunningAppAction,
                                       excludedHomeFolders: excludedHomeFolders,
+                                      probe: probe, hasSurvivor: hasSurvivor,
                                       previous: state.labels[label]?[path], state: &state, say: say)
+            if !isHomePath(path) { applicationsResults.append((path, result)) }
 
             switch result.outcome {
             case .removed:   summary.removed += 1
@@ -303,6 +323,28 @@ private struct CopyResult {
     var homeOwner: String?
     var quitProcesses: [String] = []
     var record: RemovalRecord
+    /// What the embedded components meant for this copy, when it ships any.
+    var components: EmbeddedComponentPolicy.Decision = .none
+
+    /// Recorded in history: see `RemovalRecord.components`.
+    var componentDescriptions: [String]? {
+        switch components {
+        case .none: return nil
+        case .dormant(let all): return all.map(\.description)
+        case .siblingSurvives(let active), .refused(let active): return active.map(\.description)
+        }
+    }
+
+    /// Appended to a removed or candidate line, so the log says why components didn't stop it.
+    private var componentNote: String {
+        switch components {
+        case .none, .refused: return ""
+        case .dormant(let all):
+            return " — embedded \(all.map(\.description).joined(separator: ", ")) not active"
+        case .siblingSurvives(let active):
+            return " — kept /Applications copy still uses \(active.map(\.description).joined(separator: ", "))"
+        }
+    }
 
     func logLine(identity: RemovalIdentity, path: String) -> String {
         let label = identity.label
@@ -311,11 +353,14 @@ private struct CopyResult {
         switch outcome {
         case .removed:
             let quit = quitProcesses.isEmpty ? "" : " (quit \(quitProcesses.joined(separator: ", ")))"
-            return "✅ \(label): removed \(what)\(version)\(quit)"
+            return "✅ \(label): removed \(what)\(version)\(quit)\(componentNote)"
         case .candidate:
             let quit = quitProcesses.isEmpty ? "" : " — would quit \(quitProcesses.joined(separator: ", "))"
-            return "🔎 \(label): would remove \(what)\(version)\(quit) [report mode]"
+            return "🔎 \(label): would remove \(what)\(version)\(quit)\(componentNote) [report mode]"
         case .refused:
+            if reason == .embeddedComponents, case .refused(let active) = components {
+                return "⛔ \(label): not removing \(what)\(version) — \(RemovalReason.embeddedComponents.explanation): \(active.map(\.description).joined(separator: ", "))"
+            }
             return "⛔ \(label): not removing \(what)\(version) — \(reason?.explanation ?? "refused")"
         case .skipped:
             return "⏸️ \(label): not removing \(what) yet — \(reason?.explanation ?? "skipped")"
@@ -330,6 +375,7 @@ private struct CopyResult {
 private func evaluateCopy(path: String, identity: RemovalIdentity, mode: RemovalMode,
                           scope: RemovalScope, runningAction: RemovalRunningAppAction,
                           excludedHomeFolders: [String],
+                          probe: ComponentActivityProbe, hasSurvivor: (String?) -> Bool,
                           previous: RemovalState.PathState?, state: inout RemovalState,
                           say: (String) -> Void) -> CopyResult {
     let info = NSDictionary(contentsOfFile: "\(path)/Contents/Info.plist") as? [String: Any]
@@ -350,7 +396,8 @@ private func evaluateCopy(path: String, identity: RemovalIdentity, mode: Removal
                                       path: path, outcome: outcome, reason: reason, mode: mode,
                                       bundleID: bundleID, version: version, teamID: result.record.teamID,
                                       homeOwner: result.homeOwner,
-                                      quitProcesses: result.quitProcesses.isEmpty ? nil : result.quitProcesses)
+                                      quitProcesses: result.quitProcesses.isEmpty ? nil : result.quitProcesses,
+                                      components: result.componentDescriptions)
         return result
     }
 
@@ -373,7 +420,10 @@ private func evaluateCopy(path: String, identity: RemovalIdentity, mode: Removal
     } catch {}
 
     // 2. What it is — cached per fingerprint, since a signature check can take a while.
-    if let previous, !previous.fingerprint.isEmpty, previous.fingerprint == fingerprint {
+    // A cached embeddedComponents verdict is from before components were checked for
+    // activity, which can change without the bundle changing: check again.
+    if let previous, !previous.fingerprint.isEmpty, previous.fingerprint == fingerprint,
+       previous.verdict != .embeddedComponents {
         result.verdict = previous.verdict
     } else {
         let check = verifyBundle(path: path, expectedTeamID: identity.expectedTeamID)
@@ -383,7 +433,17 @@ private func evaluateCopy(path: String, identity: RemovalIdentity, mode: Removal
     result.fingerprint = fingerprint
     if let verdict = result.verdict { return finish(.refused, verdict) }
 
-    // 3. Who is running it.
+    // 3. What it ships that the system may run apart from it. Checked every pass and never
+    // cached: a login item or helper can be turned on or off without the bundle changing.
+    let isHomeCopy = result.homeOwner != nil
+    result.components = EmbeddedComponentPolicy.decide(
+        components: EmbeddedComponent.inventory(bundlePath: path),
+        activity: probe.activity(of:),
+        bundlePaths: Array(Set([path, resolved])),
+        hasSurvivor: { isHomeCopy && hasSurvivor(bundleID) })
+    if case .refused = result.components { return finish(.refused, .embeddedComponents) }
+
+    // 4. Who is running it.
     let running = processesInBundle(resolvedBundlePath: resolved)
     result.quitProcesses = running.map(\.description)
 
@@ -394,7 +454,7 @@ private func evaluateCopy(path: String, identity: RemovalIdentity, mode: Removal
         guard quit(running, bundlePath: resolved) else { return finish(.failed, .quitFailed) }
     }
 
-    // 4. Remove it.
+    // 5. Remove it.
     if let failure = deleteBundle(path: path, state: &state, say: say) {
         return finish(.failed, failure)
     }
@@ -423,10 +483,10 @@ private func isSymlink(_ path: String) -> Bool {
 
 // MARK: - Verifying a bundle
 
-/// Checks that the bundle is the label's app and safe to remove on its own: not an App
-/// Store install, validly signed by the expected Team ID, and without embedded helpers or
-/// extensions that removing the bundle alone would leave registered with the system.
-/// Returns nil `reason` when it passes.
+/// Checks that the bundle is the label's app: not an App Store install, and validly signed
+/// by the expected Team ID. Returns nil `reason` when it passes. Embedded components are a
+/// separate check (`EmbeddedComponentPolicy`), since whether they're active can change
+/// without the bundle changing.
 func verifyBundle(path: String, expectedTeamID: String) -> (reason: RemovalReason?, teamID: String?) {
     let fm = FileManager.default
     if fm.fileExists(atPath: "\(path)/Contents/_MASReceipt") { return (.appStore, nil) }
@@ -446,14 +506,97 @@ func verifyBundle(path: String, expectedTeamID: String) -> (reason: RemovalReaso
     // slow for large apps, and only the identity matters for removal.
     let validity = SecStaticCodeCheckValidity(staticCode, SecCSFlags(rawValue: kSecCSDoNotValidateResources), nil)
     guard validity == errSecSuccess else { return (.signatureInvalid, teamID) }
+    return (nil, teamID)
+}
 
-    for folder in ["SystemExtensions", "LaunchServices", "LoginItems", "LaunchDaemons", "LaunchAgents"] {
-        let url = "\(path)/Contents/Library/\(folder)"
-        if let items = try? fm.contentsOfDirectory(atPath: url), items.contains(where: { !$0.hasPrefix(".") }) {
-            return (.embeddedComponents, teamID)
+// MARK: - Embedded components
+
+/// Answers whether each embedded component is active outside its bundle, for one pass.
+/// Run as root, so it sees the system domain and every logged-in GUI session.
+///
+/// A per-user agent or login item registered for someone who isn't logged in is not seen:
+/// removing the app then leaves only a stale Login Items entry for them, nothing running.
+final class ComponentActivityProbe {
+    private let fm = FileManager.default
+    private lazy var sessionUIDs: [uid_t] = guiSessionUIDs
+    /// /Library/SystemExtensions/db.plist entries; nil when it can't be read.
+    private lazy var systemExtensions: [[String: Any]]? = {
+        guard let db = NSDictionary(contentsOfFile: "/Library/SystemExtensions/db.plist") as? [String: Any] else {
+            Logger.verbose("⚠️ Removal: can't read the system extension database — treating embedded system extensions as active")
+            return nil
+        }
+        return db["extensions"] as? [[String: Any]] ?? []
+    }()
+
+    func activity(of component: EmbeddedComponent) -> ComponentActivity {
+        switch component.kind {
+        case .systemExtension:
+            guard let entries = systemExtensions else { return .activatedSystemExtension(origins: []) }
+            let active = entries.filter { entry in
+                guard entry["identifier"] as? String == component.identifier else { return false }
+                // Anything not on its way out counts: activated (enabled or not), waiting
+                // for the user's approval, or being validated.
+                let state = (entry["state"] as? String ?? "").lowercased()
+                return !(state.hasPrefix("terminated") || state.contains("uninstall"))
+            }
+            if active.isEmpty { return .dormant }
+            return .activatedSystemExtension(origins: active.compactMap { $0["originPath"] as? String })
+
+        case .privilegedHelper:
+            let installed = fm.fileExists(atPath: "/Library/PrivilegedHelperTools/\(component.identifier)")
+                || fm.fileExists(atPath: "/Library/LaunchDaemons/\(component.identifier).plist")
+            return installed ? .active : .dormant
+
+        case .launchDaemon:
+            return isLoaded("system/\(component.identifier)") ? .active : .dormant
+
+        case .launchAgent, .loginItem:
+            let loaded = sessionUIDs.contains { isLoaded("gui/\($0)/\(component.identifier)") }
+            return loaded ? .active : .dormant
+
+        case .unrecognized:
+            return .active
         }
     }
-    return (nil, teamID)
+
+    private func isLoaded(_ service: String) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["print", service]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
+        } catch {
+            // Can't tell: the conservative answer keeps the app.
+            Logger.log("⚠️ Removal: launchctl print \(service) failed to launch: \(error)")
+            return true
+        }
+    }
+}
+
+private func isHomePath(_ path: String) -> Bool {
+    path.hasPrefix("/Users/")
+}
+
+/// Whether an /Applications copy, already evaluated this pass, is being kept and is the
+/// label's real app — so a home copy of the same app may go without its active components.
+/// Kept means refused for a reason that says nothing against its identity: out of scope
+/// (RemovalScope = homeFolder) or its own components are active. A copy that will be
+/// removed now or later (candidate, removed, skipped) doesn't count.
+private func isSurvivor(path: String, result: CopyResult, expectedTeamID: String) -> Bool {
+    guard path.hasPrefix("/Applications/"), result.outcome == .refused else { return false }
+    switch result.reason {
+    case .embeddedComponents:
+        return true   // signature already verified before components were checked
+    case .outsideScope:
+        // Rejected on location before its signature was checked.
+        return verifyBundle(path: path, expectedTeamID: expectedTeamID).reason == nil
+    default:
+        return false
+    }
 }
 
 // MARK: - Running processes
