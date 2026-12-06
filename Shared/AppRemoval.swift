@@ -16,7 +16,7 @@ import Foundation
 
 // MARK: - Preferences
 
-enum RemovalMode: String, Codable {
+nonisolated enum RemovalMode: String, Codable {
     /// Log and record what would be removed; remove nothing.
     case report
     /// Remove the apps.
@@ -30,7 +30,7 @@ enum RemovalMode: String, Codable {
     }
 }
 
-enum RemovalScope: String, Codable {
+nonisolated enum RemovalScope: String, Codable {
     /// Only copies under /Users/<name>/.
     case homeFolder
     /// Home folders and /Applications.
@@ -44,7 +44,37 @@ enum RemovalScope: String, Codable {
     }
 }
 
-enum RemovalRunningAppAction: String, Codable {
+nonisolated enum RemovalAppDataTier: String, Codable, Comparable {
+    /// Leave app data alone (default).
+    case none
+    /// Caches, HTTP storage, WebKit data, saved window state, logs, cookies, and launchd
+    /// jobs left pointing into the removed app: data the app rebuilds.
+    case disposable
+    /// Also preferences, Application Support, Containers and Application Scripts: settings
+    /// and the user's data in the app, which can include documents (virtual machines,
+    /// libraries, vaults…).
+    case all
+
+    init(preference: String?) {
+        switch preference?.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "disposable": self = .disposable
+        case "all":        self = .all
+        default:           self = .none
+        }
+    }
+
+    private var rank: Int {
+        switch self {
+        case .none: return 0
+        case .disposable: return 1
+        case .all: return 2
+        }
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rank < rhs.rank }
+}
+
+nonisolated enum RemovalRunningAppAction: String, Codable {
     /// Force-quit every running copy, then remove.
     case quit
     /// Leave a running app alone and try again next cycle.
@@ -62,7 +92,7 @@ enum RemovalRunningAppAction: String, Codable {
 
 /// Decides whether an app bundle at a given path may be removed. Pure: the caller
 /// supplies the symlink-resolved path, so this can be unit-tested without a disk.
-enum RemovalPathPolicy {
+nonisolated enum RemovalPathPolicy {
 
     enum Decision: Equatable {
         /// Removable. `homeOwner` is the short name of the home folder it lives in, or
@@ -211,7 +241,7 @@ enum RemovalPathPolicy {
 /// What removal needs to know about a label: enough to find its app and check that a
 /// bundle really is that app. Cached in Removal/Identities/<label>.plist so the removal
 /// pass doesn't run label scripts every cycle.
-struct RemovalIdentity: Codable, Equatable {
+nonisolated struct RemovalIdentity: Codable, Equatable {
     let label: String
     let name: String
     let appName: String
@@ -285,16 +315,45 @@ struct RemovalIdentity: Codable, Equatable {
         return try? PropertyListDecoder().decode(RemovalIdentity.self, from: data)
     }
 
-    func save() {
+    func save() throws {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .xml
-        do {
-            try FileManager.default.createDirectory(at: AppConstants.removalIdentitiesFolderURL,
-                                                    withIntermediateDirectories: true)
-            try encoder.encode(self).write(to: Self.url(for: label), options: .atomic)
-        } catch {
-            Logger.log("⚠️ Removal: failed to save identity for \(label): \(error)")
-        }
+        try FileManager.default.createDirectory(at: AppConstants.removalIdentitiesFolderURL,
+                                                withIntermediateDirectories: true)
+        try encoder.encode(self).write(to: Self.url(for: label), options: .atomic)
+    }
+}
+
+// MARK: - Reading bundles safely
+
+/// Reads plists without ever waiting on a cloud file. Spotlight lists apps synced in
+/// OneDrive, Dropbox (~/Library/CloudStorage) and iCloud Drive (~/Library/Mobile Documents);
+/// their files can be dataless placeholders, and opening one makes the File Provider
+/// download it — blocking the removal pass, possibly for good.
+nonisolated enum SafePlist {
+    /// SF_DATALESS from <sys/stat.h>: the file's contents live in the cloud.
+    private static let datalessFlag: UInt32 = 0x40000000
+
+    static func isCloudPath(_ path: String) -> Bool {
+        let parts = ((path as NSString).standardizingPath as NSString).pathComponents
+        guard parts.count > 4, parts[1] == "Users", parts[3] == "Library" else { return false }
+        return parts[4] == "CloudStorage" || parts[4] == "Mobile Documents"
+    }
+
+    static func isDataless(_ path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        return info.st_flags & datalessFlag != 0
+    }
+
+    static func read(_ path: String) -> [String: Any]? {
+        guard !isCloudPath(path), !isDataless(path) else { return nil }
+        return NSDictionary(contentsOfFile: path) as? [String: Any]
+    }
+
+    /// A bundle's Contents/Info.plist.
+    static func info(ofBundle bundlePath: String) -> [String: Any]? {
+        read("\(bundlePath)/Contents/Info.plist")
     }
 }
 
@@ -302,7 +361,7 @@ struct RemovalIdentity: Codable, Equatable {
 
 /// Something an app keeps in Contents/Library that the system can run apart from the app.
 /// Shipping one isn't a reason to refuse removal; one that is active outside the bundle is.
-struct EmbeddedComponent: Hashable {
+nonisolated struct EmbeddedComponent: Hashable {
     enum Kind: String {
         /// Contents/Library/SystemExtensions/*.systemextension
         case systemExtension = "system extension"
@@ -336,9 +395,7 @@ struct EmbeddedComponent: Hashable {
             ((try? fm.contentsOfDirectory(atPath: "\(library)/\(folder)")) ?? [])
                 .filter { !$0.hasPrefix(".") }.sorted()
         }
-        func plist(_ path: String) -> [String: Any]? {
-            NSDictionary(contentsOfFile: path) as? [String: Any]
-        }
+        func plist(_ path: String) -> [String: Any]? { SafePlist.read(path) }
         func bundleID(_ bundle: String) -> String? {
             let id = plist("\(bundle)/Contents/Info.plist")?["CFBundleIdentifier"] as? String
             return (id?.isEmpty ?? true) ? nil : id
@@ -393,7 +450,7 @@ struct EmbeddedComponent: Hashable {
 }
 
 /// Whether a component is running or registered outside the bundle right now.
-enum ComponentActivity: Equatable {
+nonisolated enum ComponentActivity: Equatable {
     /// Not installed, loaded or activated: removing the bundle leaves nothing behind.
     case dormant
     case active
@@ -404,7 +461,7 @@ enum ComponentActivity: Equatable {
 
 /// Decides what embedded components mean for removing one copy of an app. Pure: the
 /// caller supplies each component's activity and which other copies are kept.
-enum EmbeddedComponentPolicy {
+nonisolated enum EmbeddedComponentPolicy {
 
     enum Decision: Equatable {
         /// The bundle ships no components.
@@ -460,7 +517,7 @@ enum EmbeddedComponentPolicy {
     }
 }
 
-extension EmbeddedComponent.Kind {
+nonisolated extension EmbeddedComponent.Kind {
     /// Whether removal can take it down along with the app: a launchd job it can boot out,
     /// and for a blessed helper, files it can delete. A system extension can only be
     /// deactivated by its own app; an unrecognized item can't be identified.
@@ -475,7 +532,7 @@ extension EmbeddedComponent.Kind {
 // MARK: - Component cleanup
 
 /// What's installed for a blessed (SMJobBless) helper label.
-struct PrivilegedHelperInstall: Equatable {
+nonisolated struct PrivilegedHelperInstall: Equatable {
     var plistExists: Bool
     /// `Program`, else `ProgramArguments[0]`, from /Library/LaunchDaemons/<label>.plist.
     var plistProgram: String?
@@ -489,7 +546,7 @@ struct PrivilegedHelperInstall: Equatable {
 }
 
 /// The steps that take an app's active components down with its last copy.
-struct ComponentCleanupPlan: Equatable {
+nonisolated struct ComponentCleanupPlan: Equatable {
     /// launchctl service targets to boot out before the app is quit, so nothing relaunches
     /// it: "system/<label>", "gui/<uid>/<label>".
     var bootouts: [String] = []
@@ -518,7 +575,7 @@ struct ComponentCleanupPlan: Equatable {
 
 /// Builds the cleanup for a copy whose active components are all cleanable. Pure: the
 /// caller supplies what is loaded and installed.
-enum ComponentCleanupPlanner {
+nonisolated enum ComponentCleanupPlanner {
 
     enum Result: Equatable {
         case plan(ComponentCleanupPlan)
@@ -569,11 +626,149 @@ enum ComponentCleanupPlanner {
     }
 }
 
+// MARK: - App data
+
+/// Where a removed app's data is looked for, and how it's matched. Group Containers are
+/// never matched: they're named by Team ID and shared by a vendor's apps (one Microsoft
+/// app's Team ID matches every Office and OneDrive container). Managed Preferences,
+/// iCloud Drive and CloudStorage aren't looked at either.
+nonisolated struct AppDataLocation: Equatable {
+    /// Path relative to a home folder ("Library/Caches"), or absolute ("/Library/Caches").
+    let folder: String
+    let tier: RemovalAppDataTier
+    /// Whether an entry named exactly like the app matches, as well as its bundle ID.
+    let matchesName: Bool
+
+    var isPerUser: Bool { !folder.hasPrefix("/") }
+
+    static let all: [AppDataLocation] = [
+        .init(folder: "Library/Caches",                  tier: .disposable, matchesName: true),
+        .init(folder: "Library/HTTPStorages",            tier: .disposable, matchesName: false),
+        .init(folder: "Library/WebKit",                  tier: .disposable, matchesName: false),
+        .init(folder: "Library/Saved Application State", tier: .disposable, matchesName: false),
+        .init(folder: "Library/Logs",                    tier: .disposable, matchesName: true),
+        .init(folder: "Library/Cookies",                 tier: .disposable, matchesName: false),
+        .init(folder: "Library/Preferences",             tier: .all,        matchesName: false),
+        .init(folder: "Library/Preferences/ByHost",      tier: .all,        matchesName: false),
+        .init(folder: "Library/Application Support",     tier: .all,        matchesName: true),
+        .init(folder: "Library/Containers",              tier: .all,        matchesName: false),
+        .init(folder: "Library/Application Scripts",     tier: .all,        matchesName: false),
+        .init(folder: "/Library/Caches",                 tier: .disposable, matchesName: true),
+        .init(folder: "/Library/Logs",                   tier: .disposable, matchesName: true),
+        .init(folder: "/Library/Preferences",            tier: .all,        matchesName: false),
+        .init(folder: "/Library/Application Support",    tier: .all,        matchesName: true),
+    ]
+
+    static func locations(for tier: RemovalAppDataTier) -> [AppDataLocation] {
+        tier == .none ? [] : all.filter { $0.tier <= tier }
+    }
+}
+
+/// Matches the entries of one app-data folder against a removed app. Pure: the caller
+/// says which bundle IDs and names other installed apps use.
+nonisolated enum AppDataMatcher {
+
+    /// Folder names apps share with Apple or with a vendor's other apps: never matched by
+    /// name, whatever the app is called.
+    static let reservedNames: Set<String> = [
+        "apple", "google", "microsoft", "mozilla", "adobe", "jetbrains", "oracle", "zoom",
+        "crashreporter", "diagnosticreports", "mobilesync", "clouddocs", "knowledge",
+        "addressbook", "callhistorydb", "dock", "icloud", "syncservices", "com.apple",
+        "support", "helper", "helpers", "updater", "update", "app", "data", "cache", "caches",
+        "logs", "temp", "tmp", "default", "shared", "studio", "code", "desktop",
+    ]
+
+    /// Whether an app name is specific enough to match a folder by.
+    static func isMatchableName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        return trimmed.count >= 3 && !reservedNames.contains(trimmed.lowercased())
+    }
+
+    /// The entries that belong to the app.
+    /// - Parameters:
+    ///   - entries: names in the folder.
+    ///   - otherBundleIDs: bundle IDs of apps still installed. An entry whose name starts
+    ///     with one of them belongs to that app: "com.google.Chrome.canary" isn't Chrome's.
+    ///   - otherNames: names (lowercased) of apps still installed, which a name match would
+    ///     be ambiguous with.
+    static func matches(entries: [String], location: AppDataLocation, bundleID: String,
+                        names: [String], otherBundleIDs: Set<String>, otherNames: Set<String>) -> [String] {
+        let id = bundleID.lowercased()
+        guard !id.isEmpty else { return [] }
+        let others = otherBundleIDs.map { $0.lowercased() }.filter { $0 != id && $0.hasPrefix(id + ".") }
+        let matchable = location.matchesName
+            ? Set(names.filter(isMatchableName).map { $0.lowercased() }).subtracting(otherNames)
+            : []
+
+        return entries.filter { entry in
+            let lowered = entry.lowercased()
+            if lowered == id { return true }
+            if lowered.hasPrefix(id + ".") {
+                // "<id>.plist", "<id>.savedState", "<id>.ShipIt", "<id>.<host UUID>.plist"…
+                // unless a longer bundle ID of an installed app claims it.
+                return !others.contains { lowered == $0 || lowered.hasPrefix($0 + ".") }
+            }
+            return matchable.contains(lowered)
+        }.sorted()
+    }
+}
+
+// MARK: - Notifications
+
+/// Who is told about a label's removals on one pass, and what they're told: one notification
+/// per person however many copies went, worded by whether they still have a copy to use.
+/// Nobody is told when a copy in /Applications is kept: they've lost nothing they rely on.
+nonisolated enum RemovalNotificationPlanner {
+
+    enum Message: Equatable {
+        /// No copy left for this person.
+        case removed
+        /// Another copy (an excluded folder, their own home…) is still there.
+        case extraCopy
+    }
+
+    struct Notice: Equatable {
+        /// Home folder owner to tell; nil tells every logged-in user.
+        let owner: String?
+        let message: Message
+    }
+
+    /// `removed`: copies removed this pass. `remaining`: copies of the same app still on disk.
+    static func plan(removed: [String], remaining: [String]) -> [Notice] {
+        guard !removed.isEmpty else { return [] }
+        let shared = remaining.filter { owner(of: $0) == nil }
+
+        // A copy outside home folders was everyone's: one notification for everyone, which
+        // also covers anyone whose own copy went.
+        if removed.contains(where: { owner(of: $0) == nil }) {
+            return message(kept: shared).map { [Notice(owner: nil, message: $0)] } ?? []
+        }
+        let owners = Set(removed.compactMap(owner(of:))).sorted()
+        return owners.compactMap { person in
+            message(kept: shared + remaining.filter { owner(of: $0) == person })
+                .map { Notice(owner: person, message: $0) }
+        }
+    }
+
+    /// nil: a copy in /Applications is kept, so there's nothing to tell.
+    private static func message(kept: [String]) -> Message? {
+        if kept.contains(where: { $0.hasPrefix("/Applications/") }) { return nil }
+        return kept.isEmpty ? .removed : .extraCopy
+    }
+
+    /// "/Users/<owner>/…" → owner.
+    static func owner(of path: String) -> String? {
+        let parts = (path as NSString).pathComponents
+        guard parts.count > 3, parts[1] == "Users" else { return nil }
+        return parts[2]
+    }
+}
+
 // MARK: - Outcomes
 
 /// What happened to one app bundle on one removal pass. Recorded in Removal/history.json
 /// and the log whenever it differs from the last outcome for that path.
-enum RemovalOutcome: String, Codable {
+nonisolated enum RemovalOutcome: String, Codable {
     /// Report mode: would be removed.
     case candidate
     /// Removed.
@@ -586,10 +781,14 @@ enum RemovalOutcome: String, Codable {
     case failed
     /// A path reported earlier is no longer there (removed by someone else).
     case gone
+    /// Report mode: a removed app's data would be deleted (RemovalAppData).
+    case dataCandidate
+    /// A removed app's data was deleted (RemovalAppData).
+    case dataRemoved
 }
 
 /// Short, stable reason codes for logs, history and reports.
-enum RemovalReason: String, Codable {
+nonisolated enum RemovalReason: String, Codable {
     case pkgDelivered, noTeamID, noAppName
     case requiredLabel
     case identityUnavailable
@@ -659,7 +858,7 @@ enum RemovalReason: String, Codable {
 
 /// One recorded removal decision. Kept apart from the per-label patch history so removal
 /// labels don't show up in patching reports.
-struct RemovalRecord: Codable, Equatable {
+nonisolated struct RemovalRecord: Codable, Equatable {
     let date: Date
     let label: String
     let name: String
@@ -680,9 +879,12 @@ struct RemovalRecord: Codable, Equatable {
     /// What was done to those components with the app: launchd jobs unloaded, helper files
     /// deleted, shared helpers left in place.
     var cleanup: [String]?
+    /// For dataCandidate / dataRemoved: each item of app data with its size, or why it
+    /// couldn't be deleted.
+    var appData: [String]?
 }
 
-enum RemovalHistory {
+nonisolated enum RemovalHistory {
     /// Oldest records are dropped beyond this.
     static let maxRecords = 1000
 
@@ -704,16 +906,12 @@ enum RemovalHistory {
         return (try? decoder.decode([RemovalRecord].self, from: data)) ?? []
     }
 
-    static func append(_ records: [RemovalRecord]) {
+    static func append(_ records: [RemovalRecord]) throws {
         guard !records.isEmpty else { return }
         let all = Array((load() + records).suffix(maxRecords))
-        do {
-            try FileManager.default.createDirectory(at: AppConstants.removalFolderURL,
-                                                    withIntermediateDirectories: true)
-            try encoder.encode(all).write(to: AppConstants.removalHistoryFileURL, options: .atomic)
-        } catch {
-            Logger.log("⚠️ Removal: failed to save history: \(error)")
-        }
+        try FileManager.default.createDirectory(at: AppConstants.removalFolderURL,
+                                                withIntermediateDirectories: true)
+        try encoder.encode(all).write(to: AppConstants.removalHistoryFileURL, options: .atomic)
     }
 }
 
@@ -721,7 +919,7 @@ enum RemovalHistory {
 
 /// What the last removal pass saw at each path, so unchanged findings aren't logged,
 /// recorded or re-verified every cycle.
-struct RemovalState: Codable, Equatable {
+nonisolated struct RemovalState: Codable, Equatable {
 
     struct PathState: Codable, Equatable {
         /// Version + modification date of the bundle: a change means it was replaced.
@@ -741,6 +939,35 @@ struct RemovalState: Codable, Equatable {
     var pendingDeletes: [String] = []
     /// label → last attempt to read its identity by running the label script.
     var identityAttempts: [String: IdentityAttempt] = [:]
+    /// label → app bundles removal has removed, whose data RemovalAppData cleans up once no
+    /// copy with that bundle ID is left on the Mac.
+    var removedBundles: [String: [RemovedBundle]] = [:]
+    /// label → app data last reported in report mode, so an unchanged finding isn't logged
+    /// every cycle.
+    var appDataReported: [String: [String]] = [:]
+    /// label → copies last logged as keeping the app's data (it's deleted only once no copy
+    /// with that bundle ID is left).
+    var appDataHeld: [String: [String]] = [:]
+
+    struct RemovedBundle: Codable, Equatable {
+        var bundleID: String
+        /// Names the app's data folders may use: the bundle's file name and CFBundleName.
+        var names: [String]
+        /// Where it was, to find launchd jobs still pointing into it.
+        var path: String
+        var date: Date
+    }
+
+    /// Records a removed bundle once per bundle ID and path.
+    mutating func recordRemovedBundle(label: String, _ bundle: RemovedBundle) {
+        var list = removedBundles[label] ?? []
+        if let i = list.firstIndex(where: { $0.bundleID == bundle.bundleID && $0.path == bundle.path }) {
+            list[i].names = Array(Set(list[i].names + bundle.names)).sorted()
+        } else {
+            list.append(bundle)
+        }
+        removedBundles[label] = list
+    }
 
     struct IdentityAttempt: Codable, Equatable {
         var labelsVersion: String
@@ -760,6 +987,9 @@ struct RemovalState: Codable, Equatable {
         labelRefusals    = try c.decodeIfPresent([String: RemovalReason].self, forKey: .labelRefusals) ?? [:]
         pendingDeletes   = try c.decodeIfPresent([String].self, forKey: .pendingDeletes) ?? []
         identityAttempts = try c.decodeIfPresent([String: IdentityAttempt].self, forKey: .identityAttempts) ?? [:]
+        removedBundles   = try c.decodeIfPresent([String: [RemovedBundle]].self, forKey: .removedBundles) ?? [:]
+        appDataReported  = try c.decodeIfPresent([String: [String]].self, forKey: .appDataReported) ?? [:]
+        appDataHeld      = try c.decodeIfPresent([String: [String]].self, forKey: .appDataHeld) ?? [:]
     }
 
     private static let encoder: JSONEncoder = {
@@ -775,14 +1005,10 @@ struct RemovalState: Codable, Equatable {
         return state
     }
 
-    func save() {
-        do {
-            try FileManager.default.createDirectory(at: AppConstants.removalFolderURL,
-                                                    withIntermediateDirectories: true)
-            try Self.encoder.encode(self).write(to: AppConstants.removalStateFileURL, options: .atomic)
-        } catch {
-            Logger.log("⚠️ Removal: failed to save state: \(error)")
-        }
+    func save() throws {
+        try FileManager.default.createDirectory(at: AppConstants.removalFolderURL,
+                                                withIntermediateDirectories: true)
+        try Self.encoder.encode(self).write(to: AppConstants.removalStateFileURL, options: .atomic)
     }
 
     /// Whether this outcome for `path` is news: a different outcome or reason than last

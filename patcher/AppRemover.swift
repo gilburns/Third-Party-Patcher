@@ -22,6 +22,8 @@ struct RemovalPassSummary {
     var skipped = 0
     var failed = 0
     var news = 0
+    /// App data items deleted, or that would be in report mode (RemovalAppData).
+    var appData = 0
 }
 
 /// Runs one removal pass. `labelFilter` limits it to one label. `dryRun` forces report
@@ -77,10 +79,14 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
         // Forget labels no longer listed.
         let listed = Set(labels).union(conflicts)
         for label in Set(state.labels.keys).union(state.labelRefusals.keys)
-            .union(state.identityAttempts.keys) where !listed.contains(label) {
+            .union(state.identityAttempts.keys).union(state.removedBundles.keys)
+            .union(state.appDataReported.keys).union(state.appDataHeld.keys) where !listed.contains(label) {
             state.labels[label] = nil
             state.labelRefusals[label] = nil
             state.identityAttempts[label] = nil
+            state.removedBundles[label] = nil
+            state.appDataReported[label] = nil
+            state.appDataHeld[label] = nil
             try? FileManager.default.removeItem(at: RemovalIdentity.url(for: label))
             Logger.verbose("🗑️ Removal: \(label) is no longer in RemovalLabels — state cleared")
         }
@@ -88,7 +94,7 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
 
     guard !labels.isEmpty else {
         if showAll && conflicts.isEmpty { Logger.log("ℹ️ Removal: RemovalLabels is empty — nothing to do.") }
-        if !dryRun && state != originalState { state.save() }
+        if !dryRun && state != originalState { saveRemovalState(state) }
         return summary
     }
 
@@ -96,6 +102,10 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
     let homes = userHomeFolders()
     let excludedHomeFolders = prefs.removalExcludedHomeFolders
     let probe = ComponentActivityProbe()
+    let appDataTier = prefs.removalAppData
+    let installedApps = InstalledAppsInventory()
+    // Apps removed before removal kept a list of them (or before this label had any).
+    lazy var history = RemovalHistory.load()
 
     for label in labels {
         // Resolved before the cleanup below: the label's last Discovered/Scanned plist is
@@ -142,6 +152,7 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
         let found = findAppCopies(bundleName: identity.bundleName, homes: homes)
         let ordered = found.filter { !isHomePath($0) } + found.filter { isHomePath($0) }
         var seen = Set<String>()
+        var evaluated: [(path: String, result: CopyResult)] = []
         var applicationsResults: [(path: String, result: CopyResult)] = []
         var verifiedSurvivors: [String: Bool] = [:]
 
@@ -182,6 +193,7 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
                                       probe: probe, hasSurvivor: hasSurvivor,
                                       keptCopy: { keptCopy(otherThan: $0, bundleID: $1) },
                                       previous: state.labels[label]?[path], state: &state, say: say)
+            evaluated.append((path, result))
             if !isHomePath(path) { applicationsResults.append((path, result)) }
 
             switch result.outcome {
@@ -190,7 +202,7 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
             case .refused:   summary.refused += 1
             case .skipped:   summary.skipped += 1
             case .failed:    summary.failed += 1
-            case .gone:      break
+            case .gone, .dataCandidate, .dataRemoved: break   // not outcomes of a copy
             }
 
             let isNews = state.isNews(label: label, path: path, outcome: result.outcome,
@@ -208,14 +220,29 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
             }
 
             if result.outcome == .removed {
-                state.labels[label]?[path] = nil
-                if mode == .remove && prefs.removalNotifyUser {
-                    notifyRemoved(identity: identity, homeOwner: result.homeOwner)
+                if let bundleID = result.record.bundleID {
+                    state.recordRemovedBundle(label: label, RemovalState.RemovedBundle(
+                        bundleID: bundleID, names: bundleNames(path: path, bundleName: result.bundleName),
+                        path: path, date: Date()))
                 }
+                state.labels[label]?[path] = nil
             } else {
                 state.labels[label, default: [:]][path] = RemovalState.PathState(
                     fingerprint: result.fingerprint, verdict: result.verdict,
                     outcome: result.outcome, reason: result.reason, mode: mode)
+            }
+        }
+
+        // One notification per person for this label, however many copies went.
+        if mode == .remove && prefs.removalNotifyUser {
+            let removed = evaluated.filter { $0.result.outcome == .removed }
+            let removedIDs = Set(removed.compactMap { $0.result.record.bundleID })
+            let remaining = found.filter { path in
+                !removed.contains { $0.path == path } && FileManager.default.fileExists(atPath: path)
+                    && bundleIdentifier(of: path).map(removedIDs.contains) == true
+            }
+            for notice in RemovalNotificationPlanner.plan(removed: removed.map(\.path), remaining: remaining) {
+                notifyRemoved(identity: identity, notice: notice)
             }
         }
 
@@ -228,19 +255,161 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
                                          path: path, outcome: .gone, reason: nil, mode: mode))
         }
         if state.labels[label]?.isEmpty == true { state.labels[label] = nil }
+
+        // 3. The data of removed copies, once no copy of the app is left.
+        if appDataTier != .none {
+            if state.removedBundles[label] == nil {
+                let seeded = history.filter { $0.label == label && $0.outcome == .removed && $0.bundleID != nil }
+                for record in seeded {
+                    state.recordRemovedBundle(label: label, RemovalState.RemovedBundle(
+                        bundleID: record.bundleID ?? "", names: bundleNames(path: record.path, bundleName: nil),
+                        path: record.path, date: record.date))
+                }
+            }
+            // Report mode: copies that would be removed count as removed, though still on disk.
+            let candidates = evaluated.filter { $0.result.outcome == .candidate }
+            var bundles = state.removedBundles[label] ?? []
+            for (path, result) in candidates {
+                guard let bundleID = result.record.bundleID else { continue }
+                bundles.append(RemovalState.RemovedBundle(
+                    bundleID: bundleID, names: bundleNames(path: path, bundleName: result.bundleName),
+                    path: path, date: Date()))
+            }
+            // Copies still on the Mac (refused, skipped, excluded…) keep their app's data.
+            let remaining: [(path: String, bundleID: String)] = found
+                .filter { path in FileManager.default.fileExists(atPath: path) && !candidates.contains { $0.path == path } }
+                .compactMap { path in bundleIdentifier(of: path).map { (path, $0) } }
+            let remainingIDs = Set(remaining.map(\.bundleID))
+            let held = Set(bundles.map(\.bundleID)).intersection(remainingIDs)
+            let keptBy = remaining.filter { held.contains($0.bundleID) }.map(\.path).sorted()
+            if keptBy.isEmpty {
+                state.appDataHeld[label] = nil
+            } else if showAll || state.appDataHeld[label] != keptBy {
+                say("ℹ️ \(label): keeping \(identity.displayName) app data — a copy that isn't removed is still on this Mac: \(keptBy.joined(separator: ", "))")
+                state.appDataHeld[label] = keptBy
+            }
+            removeAppData(label: label, identity: identity, bundles: bundles.filter { !remainingIDs.contains($0.bundleID) },
+                          tier: appDataTier, mode: mode, homes: homes, inventory: installedApps,
+                          excludedApps: candidates.map(\.path), showAll: showAll,
+                          state: &state, records: &records, summary: &summary, say: say)
+        }
     }
 
     if !dryRun {
-        RemovalHistory.append(records)
-        if state != originalState { state.save() }
+        do {
+            try RemovalHistory.append(records)
+        } catch {
+            Logger.log("⚠️ Removal: failed to save history: \(error)")
+        }
+        if state != originalState { saveRemovalState(state) }
     }
 
     if summary.news > 0 || showAll {
-        say("🗑️ Removal pass complete — \(summary.removed) removed, \(summary.candidates) would be removed, \(summary.skipped) skipped, \(summary.failed) failed, \(summary.refused) refused")
+        let data = appDataTier == .none ? "" : ", \(summary.appData) app data item(s) \(mode == .remove ? "deleted" : "would be deleted")"
+        say("🗑️ Removal pass complete — \(summary.removed) removed, \(summary.candidates) would be removed, \(summary.skipped) skipped, \(summary.failed) failed, \(summary.refused) refused\(data)")
     } else {
         Logger.verbose("🗑️ Removal pass: nothing new (\(summary.candidates) candidate(s), \(summary.refused) refused, \(summary.skipped) skipped)")
     }
     return summary
+}
+
+// MARK: - Saving
+
+// The shared writers throw rather than log: Logger is main-actor isolated in the app targets
+// that also compile Shared/AppRemoval.swift.
+
+private func saveRemovalState(_ state: RemovalState) {
+    do {
+        try state.save()
+    } catch {
+        Logger.log("⚠️ Removal: failed to save state: \(error)")
+    }
+}
+
+private func saveRemovalIdentity(_ identity: RemovalIdentity) {
+    do {
+        try identity.save()
+    } catch {
+        Logger.log("⚠️ Removal: failed to save identity for \(identity.label): \(error)")
+    }
+}
+
+// MARK: - App data
+
+/// Deletes (or reports) the data of a label's removed bundles. Logs and records only what
+/// changed: report-mode findings once until they change, failures once until they change.
+private func removeAppData(label: String, identity: RemovalIdentity, bundles: [RemovalState.RemovedBundle],
+                           tier: RemovalAppDataTier, mode: RemovalMode, homes: [String],
+                           inventory: InstalledAppsInventory, excludedApps: [String], showAll: Bool,
+                           state: inout RemovalState, records: inout [RemovalRecord],
+                           summary: inout RemovalPassSummary, say: (String) -> Void) {
+    // One scan per bundle ID: several removed copies share their data.
+    var byID: [String: (bundle: RemovalState.RemovedBundle, items: [AppDataItem])] = [:]
+    for bundle in bundles {
+        let items = AppDataScanner.scan(bundle: bundle, tier: tier, homes: homes,
+                                        inventory: inventory, excludedApps: excludedApps)
+        var entry = byID[bundle.bundleID] ?? (bundle, [])
+        entry.items += items.filter { item in !entry.items.contains { $0.path == item.path } }
+        byID[bundle.bundleID] = entry
+    }
+    let found = byID.values.filter { !$0.items.isEmpty }.sorted { $0.bundle.bundleID < $1.bundle.bundleID }
+    guard !found.isEmpty else {
+        state.appDataReported[label] = nil
+        return
+    }
+
+    let allPaths = found.flatMap { $0.items.map(\.path) }.sorted()
+    let isNews = state.appDataReported[label] != allPaths
+
+    for (bundle, items) in found {
+        let what = "\(identity.displayName) (\(bundle.bundleID))"
+        func record(_ outcome: RemovalOutcome, _ lines: [String]) {
+            records.append(RemovalRecord(date: Date(), label: label, name: identity.displayName,
+                                         path: bundle.path, outcome: outcome, reason: nil, mode: mode,
+                                         bundleID: bundle.bundleID, appData: lines))
+        }
+
+        if mode == .report {
+            summary.appData += items.count
+            guard isNews || showAll else { continue }
+            let lines = AppDataEraser.describe(items)
+            say("🔎 \(label): would delete \(items.count) item(s) of \(what) app data [report mode]")
+            for line in lines { say("    \(line)") }
+            if isNews {
+                summary.news += 1
+                record(.dataCandidate, lines)
+            }
+            continue
+        }
+
+        let results = AppDataEraser.erase(items)
+        let deleted = results.filter(\.deleted)
+        let failed = results.filter { !$0.deleted }
+        summary.appData += deleted.count
+        // Failures are retried every pass; logged again only when they change.
+        let failuresAreNews = isNews || !deleted.isEmpty || showAll
+        if !deleted.isEmpty || failuresAreNews {
+            say("🧹 \(label): deleted \(deleted.count) of \(items.count) item(s) of \(what) app data")
+            for result in results where result.deleted || failuresAreNews { say("    \(result.line)") }
+            summary.news += 1
+            record(.dataRemoved, results.filter { $0.deleted || failuresAreNews }.map(\.line))
+        }
+        if !failed.isEmpty {
+            Logger.verbose("⚠️ \(label): \(failed.count) item(s) of \(what) app data couldn't be deleted — will retry")
+        }
+    }
+
+    // What's left: everything in report mode, the failures in remove mode.
+    let leftover = mode == .report
+        ? allPaths
+        : allPaths.filter { FileManager.default.fileExists(atPath: $0) }
+    state.appDataReported[label] = leftover.isEmpty ? nil : leftover
+}
+
+/// Names a removed bundle's data folders may use: its file name and CFBundleName.
+private func bundleNames(path: String, bundleName: String?) -> [String] {
+    let fileName = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+    return Array(Set([fileName, bundleName].compactMap { $0 }.filter { !$0.isEmpty })).sorted()
 }
 
 // MARK: - Label identity
@@ -267,7 +436,7 @@ private func resolveRemovalIdentity(label: String, labelsVersion: String,
             let result = ZshScriptRunner.runScriptResult(at: scriptPath, arguments: [labelFileURL.path])
             if let output = result.output.flatMap({ $0.isEmpty ? nil : parseScriptOutput($0) }),
                let identity = RemovalIdentity(label: label, output: output, labelsVersion: labelsVersion) {
-                identity.save()
+                saveRemovalIdentity(identity)
                 state.identityAttempts[label] = nil
                 say("🗑️ \(label): identity read — \(identity.bundleName), Team ID \(identity.expectedTeamID.isEmpty ? "(none)" : identity.expectedTeamID), type \(identity.type)")
                 return identity
@@ -285,7 +454,7 @@ private func resolveRemovalIdentity(label: String, labelsVersion: String,
            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
            // An empty version means "retry the script later" while still usable now.
            let identity = RemovalIdentity(label: label, output: plist, labelsVersion: "") {
-            identity.save()
+            saveRemovalIdentity(identity)
             return identity
         }
     }
@@ -341,6 +510,8 @@ private struct CopyResult {
     var homeOwner: String?
     var quitProcesses: [String] = []
     var record: RemovalRecord
+    /// CFBundleName, a name the app's data folders may use.
+    var bundleName: String?
     /// What the embedded components meant for this copy, when it ships any.
     var components: EmbeddedComponentPolicy.Decision = .none
     /// For `.cleanup`: the steps planned (report mode) or taken (remove mode).
@@ -418,6 +589,8 @@ private struct CopyResult {
             return "❌ \(label): failed to remove \(what) — \(reason?.explanation ?? "failed")\(detail)"
         case .gone:
             return "👋 \(label): \(path) is no longer present"
+        case .dataCandidate, .dataRemoved:
+            return "🧹 \(label): app data of \(what)"   // logged by removeAppData, not here
         }
     }
 }
@@ -429,7 +602,9 @@ private func evaluateCopy(path: String, identity: RemovalIdentity, mode: Removal
                           keptCopy: (String, String?) -> String?,
                           previous: RemovalState.PathState?, state: inout RemovalState,
                           say: (String) -> Void) -> CopyResult {
-    let info = NSDictionary(contentsOfFile: "\(path)/Contents/Info.plist") as? [String: Any]
+    // Read safely: this runs before the path policy, on copies Spotlight may have found in
+    // cloud storage (see SafePlist).
+    let info = SafePlist.info(ofBundle: path)
     let version = (info?["CFBundleShortVersionString"] as? String) ?? (info?["CFBundleVersion"] as? String)
     let bundleID = info?["CFBundleIdentifier"] as? String
     let fingerprint = bundleFingerprint(path: path, version: version)
@@ -439,6 +614,7 @@ private func evaluateCopy(path: String, identity: RemovalIdentity, mode: Removal
         record: RemovalRecord(date: Date(), label: identity.label, name: identity.displayName,
                               path: path, outcome: .refused, reason: nil, mode: mode,
                               bundleID: bundleID, version: version))
+    result.bundleName = info?["CFBundleName"] as? String
 
     func finish(_ outcome: RemovalOutcome, _ reason: RemovalReason?) -> CopyResult {
         result.outcome = outcome
@@ -757,7 +933,7 @@ private func bootout(_ service: String) -> Bool {
 }
 
 private func bundleIdentifier(of path: String) -> String? {
-    (NSDictionary(contentsOfFile: "\(path)/Contents/Info.plist") as? [String: Any])?["CFBundleIdentifier"] as? String
+    SafePlist.info(ofBundle: path)?["CFBundleIdentifier"] as? String
 }
 
 private func isHomePath(_ path: String) -> Bool {
@@ -910,13 +1086,22 @@ private func unregisterFromLaunchServices(_ path: String) {
 
 // MARK: - Notifying the user
 
-/// Tells the home folder's owner (or every logged-in user, for /Applications) the app was removed.
-private func notifyRemoved(identity: RemovalIdentity, homeOwner: String?) {
-    let uid: uid_t? = homeOwner.flatMap { getpwnam($0)?.pointee.pw_uid }
+/// Tells the home folder's owner (or every logged-in user, for /Applications) the app was
+/// removed — or, when they still have a copy outside /Applications, that an extra copy was.
+private func notifyRemoved(identity: RemovalIdentity, notice: RemovalNotificationPlanner.Notice) {
+    let uid: uid_t? = notice.owner.flatMap { getpwnam($0)?.pointee.pw_uid }
+    let app = identity.displayName
+    let title: DialogText, body: DialogText
+    switch notice.message {
+    case .removed:
+        (title, body) = (.appRemovedTitle(app: app), .appWasRemoved(app: app))
+    case .extraCopy:
+        (title, body) = (.appCopyRemovedTitle(app: app), .appCopyWasRemoved(app: app))
+    }
     UserNotificationQueue.enqueue(PatcherNotificationEvent(
         kind:     .appRemoved,
-        title:    .appRemovedTitle(app: identity.displayName),
-        body:     .appWasRemoved(app: identity.displayName),
+        title:    title,
+        body:     body,
         threadID: "removal",
         iconPath: resolveLabelIcon(label: identity.label),
         label:    identity.label

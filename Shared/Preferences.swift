@@ -305,6 +305,13 @@ struct Preferences {
             .filter { seen.insert($0.lowercased()).inserted }
     }
 
+    /// Which of a removed app's data is deleted once no copy of it is left on the Mac:
+    /// `none` (default), `disposable` (caches, logs, saved state…) or `all` (also
+    /// preferences, Application Support and Containers).
+    var removalAppData: RemovalAppDataTier {
+        RemovalAppDataTier(preference: prefs["RemovalAppData"] as? String)
+    }
+
     /// When true (the default), the user is told with a notification that an app was removed.
     var removalNotifyUser: Bool {
         prefs["RemovalNotifyUser"] as? Bool ?? true

@@ -401,6 +401,10 @@
       "comment": "Help popover: support email label",
       "extractionState": "manual"
     },
+    "Extra Copy of %@ Removed": {
+      "comment": "Notification title: a duplicate copy of the app was removed; another copy is still on the Mac",
+      "extractionState": "manual"
+    },
     "Extracting…": {
       "comment": "Install step: unpacking the downloaded archive",
       "extractionState": "manual"
@@ -732,6 +736,10 @@
           }
         }
       }
+    },
+    "Your organization removed an extra copy of %@. Another copy is still on this Mac.": {
+      "comment": "Notification body: a duplicate copy was removed; another copy is still on the Mac",
+      "extractionState": "manual"
     },
     "⚠️ %@ — %@": {
       "comment": "Compact apply window: the app was skipped, and why",
