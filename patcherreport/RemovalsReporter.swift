@@ -90,7 +90,8 @@ struct RemovalsReporter {
         } else {
             for r in records {
                 let why = r.reason.map { " — \($0.rawValue)" } ?? ""
-                lines.append("   \(shortDateTime(r.date))  \(col(r.outcome.rawValue, 10)) \(r.label): \(r.path)\(why)")
+                let data = r.appData.map { " — \($0.count) app data item(s)" } ?? ""
+                lines.append("   \(shortDateTime(r.date))  \(col(r.outcome.rawValue, 10)) \(r.label): \(r.path)\(why)\(data)")
             }
         }
         lines.append(String(repeating: "═", count: w))
@@ -144,6 +145,9 @@ struct RemovalsReporter {
                 if let v = r.teamID        { d["teamID"] = v }
                 if let v = r.homeOwner     { d["homeOwner"] = v }
                 if let v = r.quitProcesses { d["quitProcesses"] = v }
+                if let v = r.components    { d["components"] = v }
+                if let v = r.cleanup       { d["cleanup"] = v }
+                if let v = r.appData       { d["appData"] = v }
                 return d
             }
         ]

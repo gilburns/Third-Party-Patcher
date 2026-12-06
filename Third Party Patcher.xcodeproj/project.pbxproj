@@ -73,6 +73,7 @@
 		1BD1A0012FE0000000A1B2C3 /* Exceptions for "patcher" folder in "patcherTests" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				AppDataRemover.swift,
 				ApplyPresenter.swift,
 				AppRemover.swift,
 				CachedDownload.swift,

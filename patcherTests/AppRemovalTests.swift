@@ -584,3 +584,167 @@ struct ComponentCleanupPlannerTests {
         #expect(p.describe(done: true) == "unloaded system/x; deleted /Library/LaunchDaemons/x.plist")
     }
 }
+
+// MARK: - App data
+
+struct AppDataTierTests {
+
+    @Test func parsesTiersAndDefaultsToNone() {
+        #expect(RemovalAppDataTier(preference: nil) == .none)
+        #expect(RemovalAppDataTier(preference: " Disposable ") == .disposable)
+        #expect(RemovalAppDataTier(preference: "ALL") == .all)
+        #expect(RemovalAppDataTier(preference: "everything") == .none)
+        #expect(Preferences(testPrefs: [:]).removalAppData == .none)
+        #expect(Preferences(testPrefs: ["RemovalAppData": "all"]).removalAppData == .all)
+    }
+
+    @Test func locationsGrowWithTheTier() {
+        #expect(AppDataLocation.locations(for: .none).isEmpty)
+        let disposable = AppDataLocation.locations(for: .disposable).map(\.folder)
+        #expect(disposable.contains("Library/Caches"))
+        #expect(!disposable.contains("Library/Preferences"))
+        #expect(!disposable.contains("Library/Application Support"))
+        let all = AppDataLocation.locations(for: .all).map(\.folder)
+        #expect(all.contains("Library/Preferences"))
+        #expect(all.contains("Library/Containers"))
+    }
+
+    @Test func groupContainersAndManagedPreferencesAreNeverLookedAt() {
+        let folders = AppDataLocation.all.map(\.folder)
+        #expect(!folders.contains { $0.contains("Group Containers") })
+        #expect(!folders.contains { $0.contains("Managed Preferences") })
+        #expect(!folders.contains { $0.contains("Mobile Documents") || $0.contains("CloudStorage") })
+    }
+}
+
+struct AppDataMatcherTests {
+
+    let support = AppDataLocation(folder: "Library/Application Support", tier: .all, matchesName: true)
+    let prefs = AppDataLocation(folder: "Library/Preferences", tier: .all, matchesName: false)
+
+    private func match(_ entries: [String], in location: AppDataLocation, id: String = "com.google.Chrome",
+                       names: [String] = ["Google Chrome"], otherIDs: Set<String> = [],
+                       otherNames: Set<String> = []) -> [String] {
+        AppDataMatcher.matches(entries: entries, location: location, bundleID: id, names: names,
+                               otherBundleIDs: otherIDs, otherNames: otherNames)
+    }
+
+    @Test func matchesTheBundleIDAndItsSuffixesCaseInsensitively() {
+        let entries = ["com.google.Chrome.plist", "com.google.chrome.ShipIt", "com.google.Chrome",
+                       "com.google.ChromeOther", "com.google.Keystone.plist"]
+        #expect(match(entries, in: prefs) == ["com.google.Chrome", "com.google.Chrome.plist", "com.google.chrome.ShipIt"])
+    }
+
+    @Test func aLongerInstalledBundleIDKeepsItsData() {
+        let entries = ["com.google.Chrome.plist", "com.google.Chrome.canary.plist", "com.google.Chrome.canary"]
+        #expect(match(entries, in: prefs, otherIDs: ["com.google.Chrome.canary"]) == ["com.google.Chrome.plist"])
+    }
+
+    @Test func matchesTheExactNameOnlyWhereNamesCount() {
+        let entries = ["Google Chrome", "Google Chrome Canary", "Google"]
+        #expect(match(entries, in: support) == ["Google Chrome"])
+        #expect(match(entries, in: prefs).isEmpty)
+    }
+
+    @Test func aNameAnotherInstalledAppUsesIsNotMatched() {
+        #expect(match(["Obsidian"], in: support, id: "md.obsidian", names: ["Obsidian"],
+                      otherNames: ["obsidian"]).isEmpty)
+    }
+
+    @Test func genericAndVendorNamesAreNeverMatched() {
+        #expect(match(["Support"], in: support, id: "nl.root3.support", names: ["Support"]).isEmpty)
+        #expect(match(["Microsoft"], in: support, id: "com.microsoft.x", names: ["Microsoft"]).isEmpty)
+        #expect(match(["Go"], in: support, id: "com.example.go", names: ["Go"]).isEmpty)
+        #expect(AppDataMatcher.isMatchableName("GitHub Desktop"))
+    }
+
+    @Test func anEmptyBundleIDMatchesNothing() {
+        #expect(match(["Google Chrome", ".plist"], in: support, id: "").isEmpty)
+    }
+}
+
+struct AppDataStateTests {
+
+    @Test func removedBundlesAreRecordedOncePerIDAndPath() {
+        var state = RemovalState()
+        let date = Date(timeIntervalSince1970: 0)
+        state.recordRemovedBundle(label: "foo", .init(bundleID: "com.foo", names: ["Foo"], path: "/Applications/Foo.app", date: date))
+        state.recordRemovedBundle(label: "foo", .init(bundleID: "com.foo", names: ["Foo App"], path: "/Applications/Foo.app", date: date))
+        state.recordRemovedBundle(label: "foo", .init(bundleID: "com.foo", names: ["Foo"], path: "/Users/jo/Applications/Foo.app", date: date))
+        #expect(state.removedBundles["foo"]?.count == 2)
+        #expect(state.removedBundles["foo"]?.first?.names == ["Foo", "Foo App"])
+    }
+
+    @Test func stateWithoutAppDataFieldsStillDecodes() throws {
+        let state = try JSONDecoder().decode(RemovalState.self, from: Data(#"{"labels":{}}"#.utf8))
+        #expect(state.removedBundles.isEmpty)
+        #expect(state.appDataReported.isEmpty)
+    }
+}
+
+struct SafePlistTests {
+
+    @Test func cloudStorageAndICloudDriveAreNeverRead() {
+        #expect(SafePlist.isCloudPath("/Users/jo/Library/CloudStorage/OneDrive-x/Foo.app/Contents/Info.plist"))
+        #expect(SafePlist.isCloudPath("/Users/jo/Library/Mobile Documents/com~apple~CloudDocs/Foo.app"))
+        #expect(!SafePlist.isCloudPath("/Users/jo/Applications/Foo.app/Contents/Info.plist"))
+        #expect(!SafePlist.isCloudPath("/Applications/Foo.app/Contents/Info.plist"))
+        #expect(SafePlist.read("/Users/jo/Library/CloudStorage/OneDrive-x/Foo.app/Contents/Info.plist") == nil)
+    }
+
+    @Test func readsALocalPlist() {
+        #expect(SafePlist.info(ofBundle: "/System/Applications/Calculator.app")?["CFBundleIdentifier"] as? String
+                == "com.apple.calculator")
+        #expect(!SafePlist.isDataless("/System/Applications/Calculator.app/Contents/Info.plist"))
+    }
+
+    @Test func appsInsideLibraryFoldersAreNotInstalledApps() {
+        #expect(InstalledAppsInventory.isInLibrary("/Users/jo/Library/Application Support/Claude/x/claude.app"))
+        #expect(InstalledAppsInventory.isInLibrary("/Library/Application Support/Microsoft/MAU2.0/Microsoft AutoUpdate.app"))
+        #expect(!InstalledAppsInventory.isInLibrary("/Applications/Claude.app"))
+        #expect(!InstalledAppsInventory.isInLibrary("/Users/jo/Applications/Claude.app"))
+    }
+}
+
+@Suite("Removal notifications")
+struct RemovalNotificationPlannerTests {
+    typealias P = RemovalNotificationPlanner
+
+    @Test func homeCopyRemovedApplicationsCopyKeptIsSilent() {
+        #expect(P.plan(removed: ["/Users/jo/Applications/Cyberduck.app", "/Users/jo/Downloads/Cyberduck.app"],
+                       remaining: ["/Applications/Cyberduck.app"]).isEmpty)
+    }
+
+    @Test func severalHomeCopiesOneNotice() {
+        let notices = P.plan(removed: ["/Users/jo/Applications/Cyberduck.app", "/Users/jo/Downloads/Cyberduck.app"],
+                             remaining: [])
+        #expect(notices == [.init(owner: "jo", message: .removed)])
+    }
+
+    @Test func applicationsAndHomeCopiesOneNoticeForEveryone() {
+        let notices = P.plan(removed: ["/Applications/Cyberduck.app", "/Users/jo/Applications/Cyberduck.app"],
+                             remaining: [])
+        #expect(notices == [.init(owner: nil, message: .removed)])
+    }
+
+    @Test func keptCopyCountsOnlyForItsOwner() {
+        let notices = P.plan(removed: ["/Users/jo/Applications/Cyberduck.app", "/Users/sam/Applications/Cyberduck.app"],
+                             remaining: ["/Users/jo/Projects/Cyberduck.app"])
+        #expect(notices == [.init(owner: "jo", message: .extraCopy), .init(owner: "sam", message: .removed)])
+    }
+
+    @Test func homeCopyDoesNotKeepApplicationsCopyForEveryone() {
+        let notices = P.plan(removed: ["/Applications/Cyberduck.app"],
+                             remaining: ["/Users/jo/Projects/Cyberduck.app"])
+        #expect(notices == [.init(owner: nil, message: .removed)])
+    }
+
+    @Test func nothingRemovedNoNotice() {
+        #expect(P.plan(removed: [], remaining: ["/Applications/Cyberduck.app"]).isEmpty)
+    }
+
+    @Test func ownerOfPath() {
+        #expect(P.owner(of: "/Users/jo/Applications/X.app") == "jo")
+        #expect(P.owner(of: "/Applications/X.app") == nil)
+    }
+}

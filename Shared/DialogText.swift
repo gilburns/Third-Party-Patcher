@@ -175,6 +175,10 @@ indirect enum DialogText: Codable, Equatable {
     case appRemovedTitle(app: String)
     /// "Zoom was removed from this Mac by your organization."
     case appWasRemoved(app: String)
+    /// "Extra Copy of Zoom Removed"
+    case appCopyRemovedTitle(app: String)
+    /// "Your organization removed an extra copy of Zoom. Another copy is still on this Mac."
+    case appCopyWasRemoved(app: String)
     /// "Zoom 6.1, Slack 4.4, and Firefox".
     case appList([String])
 
@@ -505,6 +509,12 @@ indirect enum DialogText: Codable, Equatable {
         case .appWasRemoved(let app):
             return String(localized: "\(app) was removed from this Mac by your organization.", table: "Dialogs", bundle: b,
                           comment: "Notification body: an app the organization doesn't allow was removed")
+        case .appCopyRemovedTitle(let app):
+            return String(localized: "Extra Copy of \(app) Removed", table: "Dialogs", bundle: b,
+                          comment: "Notification title: a duplicate copy of the app was removed; another copy is still on the Mac")
+        case .appCopyWasRemoved(let app):
+            return String(localized: "Your organization removed an extra copy of \(app). Another copy is still on this Mac.", table: "Dialogs", bundle: b,
+                          comment: "Notification body: a duplicate copy was removed; another copy is still on the Mac")
         case .appsUpdatedTitle(let count):
             return String(localized: "\(count) Apps Updated", table: "Dialogs", bundle: b,
                           comment: "Notification title summarizing several updates")

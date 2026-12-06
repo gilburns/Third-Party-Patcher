@@ -220,6 +220,7 @@ During a profile replacement, the system updates payloads with the same 'Payload
 					<string>RemovalScope</string>
 					<string>RemovalExcludedHomeFolders</string>
 					<string>RemovalRunningAppAction</string>
+					<string>RemovalAppData</string>
 					<string>RemovalNotifyUser</string>
 				</array>
 				<key>Scheduling</key>
@@ -1439,6 +1440,34 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			</array>
 			<key>pfm_title</key>
 			<string>Running App Action</string>
+			<key>pfm_type</key>
+			<string>string</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_default</key>
+			<string>none</string>
+			<key>pfm_description</key>
+			<string>Which of a removed app's data is deleted, in every user's Library and in /Library, once no copy of the app is left on the Mac. 'none' (default): leave it. 'disposable': caches, HTTP storage, WebKit data, saved window state, logs, cookies, and launchd jobs left pointing into the removed app. 'all': also preferences, Application Support, Containers and Application Scripts, which can hold the user's documents (virtual machines, libraries, vaults). Data is matched by bundle ID and, in Application Support, Caches and Logs, by the app's exact name. Group Containers are never deleted. In report mode, each item is listed with its size.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/App-Removal</string>
+			<key>pfm_name</key>
+			<string>RemovalAppData</string>
+			<key>pfm_range_list</key>
+			<array>
+				<string>none</string>
+				<string>disposable</string>
+				<string>all</string>
+			</array>
+			<key>pfm_range_list_titles</key>
+			<array>
+				<string>Leave app data</string>
+				<string>Caches, logs and other disposable data</string>
+				<string>All app data, including preferences and documents</string>
+			</array>
+			<key>pfm_title</key>
+			<string>App Data</string>
 			<key>pfm_type</key>
 			<string>string</string>
 		</dict>
