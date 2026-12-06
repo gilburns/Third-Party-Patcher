@@ -106,6 +106,10 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
     let installedApps = InstalledAppsInventory()
     // Apps removed before removal kept a list of them (or before this label had any).
     lazy var history = RemovalHistory.load()
+    // Dock tiles of removed copies, fixed once for every label at the end of the pass.
+    var dockRemoved: [String] = []
+    var dockReplacements: [String: String] = [:]
+    var dockLabels: [String: String] = [:]
 
     for label in labels {
         // Resolved before the cleanup below: the label's last Discovered/Scanned plist is
@@ -155,6 +159,7 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
         var evaluated: [(path: String, result: CopyResult)] = []
         var applicationsResults: [(path: String, result: CopyResult)] = []
         var verifiedSurvivors: [String: Bool] = [:]
+        var newsPaths = Set<String>()
 
         func hasSurvivor(bundleID: String?) -> Bool {
             guard let bundleID else { return false }
@@ -208,6 +213,7 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
             let isNews = state.isNews(label: label, path: path, outcome: result.outcome,
                                       reason: result.reason, mode: mode)
             if isNews || result.outcome == .removed {
+                newsPaths.insert(path)
                 summary.news += 1
                 say(result.logLine(identity: identity, path: path))
                 records.append(result.record)
@@ -243,6 +249,24 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
             }
             for notice in RemovalNotificationPlanner.plan(removed: removed.map(\.path), remaining: remaining) {
                 notifyRemoved(identity: identity, notice: notice)
+            }
+        }
+
+        // Dock tiles: removed copies (report mode: copies that would be removed, when news).
+        let dockGone = evaluated.filter { entry in
+            mode == .remove ? entry.result.outcome == .removed
+                : entry.result.outcome == .candidate && (showAll || newsPaths.contains(entry.path))
+        }
+        for (path, result) in dockGone {
+            dockRemoved.append(path)
+            dockLabels[path] = label
+            // The copy kept in /Applications with the same bundle ID, if any.
+            if let bundleID = result.record.bundleID, let kept = evaluated.first(where: { entry in
+                entry.path.hasPrefix("/Applications/") && entry.result.outcome == .refused
+                    && entry.result.record.bundleID == bundleID
+                    && FileManager.default.fileExists(atPath: entry.path)
+            }) {
+                dockReplacements[path] = kept.path
             }
         }
 
@@ -292,6 +316,24 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
                           tier: appDataTier, mode: mode, homes: homes, inventory: installedApps,
                           excludedApps: candidates.map(\.path), showAll: showAll,
                           state: &state, records: &records, summary: &summary, say: say)
+        }
+    }
+
+    for user in DockCleaner.clean(homes: homes, removed: dockRemoved, replacements: dockReplacements,
+                                  apply: mode == .remove) {
+        for change in user.changes {
+            let label = dockLabels[change.path] ?? "removal"
+            let verb: String
+            switch change {
+            case .replaced(let path, let target):
+                verb = "\(mode == .remove ? "replaced" : "would replace") \(path) with \(target)"
+            case .removed(let path):
+                verb = "\(mode == .remove ? "removed" : "would remove") \(path)"
+            }
+            say("🧭 \(label): Dock of \(user.owner): \(verb)")
+        }
+        if let error = user.error {
+            say("⚠️ Removal: couldn't update the Dock of \(user.owner): \(error)")
         }
     }
 
