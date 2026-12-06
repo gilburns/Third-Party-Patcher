@@ -748,3 +748,66 @@ struct RemovalNotificationPlannerTests {
         #expect(P.owner(of: "/Applications/X.app") == nil)
     }
 }
+
+struct DockTileEditorTests {
+    typealias E = DockTileEditor
+
+    static func tile(_ path: String, label: String = "Cyberduck") -> [String: Any] {
+        ["GUID": 1, "tile-type": "file-tile",
+         "tile-data": ["file-data": ["_CFURLString": URL(fileURLWithPath: path, isDirectory: true).absoluteString,
+                                     "_CFURLStringType": 15],
+                       "file-label": label, "book": Data([1, 2]), "file-mod-date": 5, "bundle-identifier": "ch.sudo.cyberduck"]]
+    }
+
+    static func paths(_ dock: [String: Any], _ section: String = "persistent-apps") -> [String?] {
+        (dock[section] as? [[String: Any]] ?? []).map(E.path(of:))
+    }
+
+    @Test func homeTileRepointedAtApplicationsCopy() {
+        var dock: [String: Any] = ["persistent-apps": [Self.tile("/Applications/Safari.app"),
+                                                       Self.tile("/Users/jo/Applications/Cyberduck.app")]]
+        let changes = E.update(&dock, removed: ["/Users/jo/Applications/Cyberduck.app"],
+                               replacements: ["/Users/jo/Applications/Cyberduck.app": "/Applications/Cyberduck.app"])
+        #expect(changes == [.replaced(path: "/Users/jo/Applications/Cyberduck.app", with: "/Applications/Cyberduck.app")])
+        #expect(Self.paths(dock) == ["/Applications/Safari.app", "/Applications/Cyberduck.app"])
+        let data = (dock["persistent-apps"] as? [[String: Any]])?[1]["tile-data"] as? [String: Any]
+        #expect(data?["book"] == nil && data?["file-mod-date"] == nil)
+        #expect(data?["file-label"] as? String == "Cyberduck")
+    }
+
+    @Test func tileRemovedWithoutReplacement() {
+        var dock: [String: Any] = ["persistent-apps": [Self.tile("/Applications/Cyberduck.app")]]
+        let changes = E.update(&dock, removed: ["/Applications/Cyberduck.app"], replacements: [:])
+        #expect(changes == [.removed(path: "/Applications/Cyberduck.app")])
+        #expect(Self.paths(dock).isEmpty)
+    }
+
+    @Test func noDuplicateWhenReplacementAlreadyInDock() {
+        var dock: [String: Any] = ["persistent-apps": [Self.tile("/Applications/Cyberduck.app"),
+                                                       Self.tile("/Users/jo/Applications/Cyberduck.app")]]
+        let changes = E.update(&dock, removed: ["/Users/jo/Applications/Cyberduck.app"],
+                               replacements: ["/Users/jo/Applications/Cyberduck.app": "/Applications/Cyberduck.app"])
+        #expect(changes == [.removed(path: "/Users/jo/Applications/Cyberduck.app")])
+        #expect(Self.paths(dock) == ["/Applications/Cyberduck.app"])
+    }
+
+    @Test func recentAppsTileRemovedNotReplaced() {
+        var dock: [String: Any] = ["recent-apps": [Self.tile("/Users/jo/Downloads/Cyberduck.app")]]
+        let changes = E.update(&dock, removed: ["/Users/jo/Downloads/Cyberduck.app"],
+                               replacements: ["/Users/jo/Downloads/Cyberduck.app": "/Applications/Cyberduck.app"])
+        #expect(changes == [.removed(path: "/Users/jo/Downloads/Cyberduck.app")])
+        #expect(Self.paths(dock, "recent-apps").isEmpty)
+    }
+
+    @Test func untouchedDockHasNoChanges() {
+        var dock: [String: Any] = ["persistent-apps": [Self.tile("/Applications/Safari.app")], "mod-count": 3]
+        #expect(E.update(&dock, removed: ["/Users/jo/Applications/Cyberduck.app"], replacements: [:]).isEmpty)
+        #expect(Self.paths(dock) == ["/Applications/Safari.app"])
+    }
+
+    @Test func pathsWithSpacesAndPosixType() {
+        #expect(E.path(of: Self.tile("/Users/jo/Applications/GitHub Desktop.app")) == "/Users/jo/Applications/GitHub Desktop.app")
+        let posix: [String: Any] = ["tile-data": ["file-data": ["_CFURLString": "/Applications/X.app/", "_CFURLStringType": 0]]]
+        #expect(E.path(of: posix) == "/Applications/X.app")
+    }
+}
