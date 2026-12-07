@@ -52,7 +52,7 @@ nonisolated enum RemovalAppDataTier: String, Codable, Comparable {
     case disposable
     /// Also preferences, Application Support, Containers and Application Scripts: settings
     /// and the user's data in the app, which can include documents (virtual machines,
-    /// libraries, vaults…).
+    /// libraries, vaults…). Also resets the app's privacy permissions.
     case all
 
     init(preference: String?) {

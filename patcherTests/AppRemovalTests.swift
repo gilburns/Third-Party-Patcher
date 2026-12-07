@@ -811,3 +811,44 @@ struct DockTileEditorTests {
         #expect(E.path(of: posix) == "/Applications/X.app")
     }
 }
+
+struct PrivacyDatabaseTests {
+
+    @Test func appAndItsHelpersBelong() {
+        #expect(PrivacyDatabase.belongs("ch.sudo.cyberduck", to: "ch.sudo.cyberduck", otherBundleIDs: []))
+        #expect(PrivacyDatabase.belongs("com.1Password.1password.browser-support", to: "com.1password.1password", otherBundleIDs: []))
+        #expect(!PrivacyDatabase.belongs("ch.sudo.cyberduckx", to: "ch.sudo.cyberduck", otherBundleIDs: []))
+        #expect(!PrivacyDatabase.belongs("ch.sudo", to: "ch.sudo.cyberduck", otherBundleIDs: []))
+    }
+
+    @Test func installedLongerBundleIDIsLeftAlone() {
+        let others: Set<String> = ["com.google.Chrome.canary"]
+        #expect(PrivacyDatabase.belongs("com.google.Chrome", to: "com.google.Chrome", otherBundleIDs: others))
+        #expect(!PrivacyDatabase.belongs("com.google.Chrome.canary", to: "com.google.Chrome", otherBundleIDs: others))
+        #expect(!PrivacyDatabase.belongs("com.google.Chrome.canary.helper", to: "com.google.Chrome", otherBundleIDs: others))
+    }
+
+    @Test func describesServicesWithoutPrefix() {
+        let text = PrivacyDatabase.describe(["com.example.app": ["kTCCServiceCamera", "kTCCServiceMicrophone"]])
+        #expect(text == "Camera, Microphone (com.example.app)")
+    }
+
+    @Test func readsAccessTable() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("TCC.db").path
+        let sqlite = Process()
+        sqlite.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        sqlite.arguments = [path, """
+            CREATE TABLE access (service TEXT, client TEXT, client_type INTEGER);
+            INSERT INTO access VALUES ('kTCCServiceCamera', 'com.example.app', 0),
+              ('kTCCServiceMicrophone', 'com.example.app', 0), ('kTCCServiceCamera', 'com.example.app', 0),
+              ('kTCCServiceAccessibility', '/usr/local/bin/tool', 1);
+            """]
+        try sqlite.run()
+        sqlite.waitUntilExit()
+        #expect(PrivacyDatabase.grants(at: path) == ["com.example.app": ["kTCCServiceCamera", "kTCCServiceMicrophone"]])
+        #expect(PrivacyDatabase.grants(at: dir.appendingPathComponent("missing.db").path).isEmpty)
+    }
+}

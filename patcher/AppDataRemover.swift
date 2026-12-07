@@ -5,10 +5,12 @@
 //  App data cleanup (RemovalAppData): once removal has removed an app and no copy with its
 //  bundle ID is left on the Mac, deletes the app's data in every user's Library and in
 //  /Library — or, in report mode, lists it with sizes. Matching rules live in
-//  Shared/AppRemoval.swift (`AppDataLocation`, `AppDataMatcher`).
+//  Shared/AppRemoval.swift (`AppDataLocation`, `AppDataMatcher`). At the `all` tier, the
+//  app's privacy permissions (camera, microphone, screen recording…) are reset too.
 //
 
 import Foundation
+import SQLite3
 
 /// One item of a removed app's data.
 struct AppDataItem: Equatable {
@@ -17,6 +19,8 @@ struct AppDataItem: Equatable {
         /// A launchd job plist whose program was inside the removed app. Booted out before
         /// it's deleted.
         case launchdJob(services: [String])
+        /// Privacy permissions in the TCC database at `path`: client bundle ID → services.
+        case privacy(grants: [String: [String]])
     }
 
     let path: String
@@ -154,6 +158,22 @@ enum AppDataScanner {
                 }
             }
         }
+
+        // Privacy permissions the app was given, system-wide and per user.
+        if tier >= .all {
+            var databases: [(path: String, owner: String?)] = [(PrivacyDatabase.system, nil)]
+            databases += homes.map { ("\($0)/\(PrivacyDatabase.inHome)", ($0 as NSString).lastPathComponent) }
+            for database in databases {
+                let all = PrivacyDatabase.grants(at: database.path)
+                guard all.keys.contains(where: { PrivacyDatabase.belongs($0, to: bundle.bundleID, otherBundleIDs: []) }) else { continue }
+                if others == nil { others = inventory.others(excluding: excludedApps) }
+                let grants = all.filter {
+                    PrivacyDatabase.belongs($0.key, to: bundle.bundleID, otherBundleIDs: others?.bundleIDs ?? [])
+                }
+                guard !grants.isEmpty else { continue }
+                items.append(AppDataItem(path: database.path, kind: .privacy(grants: grants), owner: database.owner))
+            }
+        }
         return items
     }
 
@@ -189,8 +209,14 @@ enum AppDataEraser {
         let sessions = Set(guiSessionUIDs)
 
         for item in items {
+            if case .privacy(let grants) = item.kind {
+                results.append(resetPrivacy(grants, item: item, sessions: sessions))
+                continue
+            }
             let size = formattedSize(of: item.path)
             switch item.kind {
+            case .privacy:
+                break
             case .launchdJob(let services):
                 for service in services { SelfUpdate.runLaunchctl(["bootout", service]) }
             case .file:
@@ -216,7 +242,65 @@ enum AppDataEraser {
     }
 
     static func describe(_ items: [AppDataItem]) -> [String] {
-        items.map { "\($0.path) (\(formattedSize(of: $0.path)))" }
+        items.map { item in
+            if case .privacy(let grants) = item.kind {
+                return "privacy permissions in \(item.path): \(PrivacyDatabase.describe(grants))"
+            }
+            return "\(item.path) (\(formattedSize(of: item.path)))"
+        }
+    }
+
+    /// `tccutil reset All <client>`, as root for the system database and as the user for
+    /// theirs — which only works while they're logged in, so it waits until they are.
+    private static func resetPrivacy(_ grants: [String: [String]], item: AppDataItem, sessions: Set<uid_t>) -> Result {
+        let what = PrivacyDatabase.describe(grants)
+        var prefix: [String] = []
+        if let owner = item.owner {
+            guard let uid = getpwnam(owner)?.pointee.pw_uid, sessions.contains(uid) else {
+                return Result(path: item.path,
+                              line: "privacy permissions in \(item.path) (\(what)) are reset when \(owner) is logged in",
+                              deleted: false)
+            }
+            prefix = ["asuser", "\(uid)", "/usr/bin/sudo", "-u", owner]
+        }
+        var succeeded = true
+        for client in grants.keys.sorted() {
+            let status = prefix.isEmpty
+                ? runTCCUtil(["reset", "All", client])
+                : SelfUpdate.runLaunchctl(prefix + ["/usr/bin/tccutil", "reset", "All", client]).status
+            succeeded = succeeded && status == 0
+        }
+        // tccd writes the database a moment after tccutil returns: give it a few seconds
+        // before calling entries left over. If tccutil succeeded, they're gone by the next
+        // pass either way (and retried there if not).
+        var left = grants
+        for _ in 0..<12 {
+            left = PrivacyDatabase.grants(at: item.path).filter { grants.keys.contains($0.key) }
+            if left.isEmpty { break }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        if left.isEmpty || succeeded {
+            return Result(path: item.path, line: "reset privacy permissions in \(item.path): \(what)", deleted: true)
+        }
+        return Result(path: item.path, line: "couldn't reset privacy permissions in \(item.path): \(PrivacyDatabase.describe(left))",
+                      deleted: false)
+    }
+
+    @discardableResult
+    private static func runTCCUtil(_ arguments: [String]) -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus
+        } catch {
+            Logger.log("⚠️ Removal: tccutil failed to launch: \(error)")
+            return -1
+        }
     }
 
     /// `defaults delete` as the user, so their cfprefsd drops the domain.
@@ -251,5 +335,50 @@ enum AppDataEraser {
         let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: Array(keys), options: [], errorHandler: { _, _ in true })
         while let next = enumerator?.nextObject() as? URL { total += size(next) }
         return total
+    }
+}
+
+/// The TCC databases that hold privacy permissions.
+enum PrivacyDatabase {
+    static let system = "/Library/Application Support/com.apple.TCC/TCC.db"
+    static let inHome = "Library/Application Support/com.apple.TCC/TCC.db"
+
+    /// Client bundle ID → services, for every app client in the database (read-only).
+    /// Empty when it can't be read.
+    static func grants(at path: String) -> [String: [String]] {
+        guard FileManager.default.fileExists(atPath: path) else { return [:] }
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { return [:] }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        // client_type 0: the client is a bundle ID (1 would be a path).
+        guard sqlite3_prepare_v2(db, "SELECT client, service FROM access WHERE client_type = 0", -1,
+                                 &statement, nil) == SQLITE_OK else { return [:] }
+        var grants: [String: [String]] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let client = sqlite3_column_text(statement, 0), let service = sqlite3_column_text(statement, 1) else { continue }
+            grants[String(cString: client), default: []].append(String(cString: service))
+        }
+        return grants.mapValues { Array(Set($0)).sorted() }
+    }
+
+    /// Whether `client` is the app or one of its helpers ("<bundle ID>.something"), and not
+    /// another installed app's (or one of its helpers').
+    static func belongs(_ client: String, to bundleID: String, otherBundleIDs: Set<String>) -> Bool {
+        let client = client.lowercased(), id = bundleID.lowercased()
+        guard client == id || client.hasPrefix(id + ".") else { return false }
+        return !otherBundleIDs.contains { other in
+            let other = other.lowercased()
+            return other != id && (client == other || client.hasPrefix(other + "."))
+        }
+    }
+
+    /// "Camera, Microphone (com.example.app)"
+    static func describe(_ grants: [String: [String]]) -> String {
+        grants.keys.sorted().map { client in
+            let services = (grants[client] ?? []).map { $0.replacingOccurrences(of: "kTCCService", with: "") }
+            return "\(services.joined(separator: ", ")) (\(client))"
+        }.joined(separator: "; ")
     }
 }
