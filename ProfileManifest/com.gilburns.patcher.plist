@@ -1449,7 +1449,7 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<key>pfm_default</key>
 			<string>none</string>
 			<key>pfm_description</key>
-			<string>Which of a removed app's data is deleted, in every user's Library and in /Library, once no copy of the app is left on the Mac. 'none' (default): leave it. 'disposable': caches, HTTP storage, WebKit data, saved window state, logs, cookies, and launchd jobs left pointing into the removed app. 'all': also preferences, Application Support, Containers and Application Scripts, which can hold the user's documents (virtual machines, libraries, vaults). Data is matched by bundle ID and, in Application Support, Caches and Logs, by the app's exact name. Group Containers are never deleted. In report mode, each item is listed with its size.</string>
+			<string>Which of a removed app's data is deleted, in every user's Library and in /Library, once no copy of the app is left on the Mac. 'none' (default): leave it. 'disposable': caches, HTTP storage, WebKit data, saved window state, logs, cookies, and launchd jobs left pointing into the removed app. 'all': also preferences, Application Support, Containers and Application Scripts, which can hold the user's documents (virtual machines, libraries, vaults), and resets the app's privacy permissions (camera, microphone, screen recording, accessibility…). Data is matched by bundle ID and, in Application Support, Caches and Logs, by the app's exact name. Group Containers are never deleted. In report mode, each item is listed with its size.</string>
 			<key>pfm_documentation_url</key>
 			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/App-Removal</string>
 			<key>pfm_name</key>

@@ -402,6 +402,7 @@ private func removeAppData(label: String, identity: RemovalIdentity, bundles: [R
 
     let allPaths = found.flatMap { $0.items.map(\.path) }.sorted()
     let isNews = state.appDataReported[label] != allPaths
+    var notDeleted: [String] = []
 
     for (bundle, items) in found {
         let what = "\(identity.displayName) (\(bundle.bundleID))"
@@ -436,15 +437,14 @@ private func removeAppData(label: String, identity: RemovalIdentity, bundles: [R
             summary.news += 1
             record(.dataRemoved, results.filter { $0.deleted || failuresAreNews }.map(\.line))
         }
+        notDeleted += failed.map(\.path)
         if !failed.isEmpty {
             Logger.verbose("⚠️ \(label): \(failed.count) item(s) of \(what) app data couldn't be deleted — will retry")
         }
     }
 
     // What's left: everything in report mode, the failures in remove mode.
-    let leftover = mode == .report
-        ? allPaths
-        : allPaths.filter { FileManager.default.fileExists(atPath: $0) }
+    let leftover = mode == .report ? allPaths : notDeleted.sorted()
     state.appDataReported[label] = leftover.isEmpty ? nil : leftover
 }
 
