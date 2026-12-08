@@ -139,6 +139,13 @@ nonisolated struct AppConstants {
             .appendingPathComponent("Scanned")
     }()
 
+    /// Rollback store (RollbackLabels): per-label installers kept for rolling back.
+    /// Separate from Cache on purpose — see RollbackStore.
+    static let rollbackFolderURL: URL = {
+        patcherFolderURL
+            .appendingPathComponent("Rollback")
+    }()
+
     /// App removal (RemovalLabels): cached label identities, per-path state and history.
     static let removalFolderURL: URL = {
         patcherFolderURL

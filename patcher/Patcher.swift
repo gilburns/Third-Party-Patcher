@@ -13,7 +13,7 @@ struct Patcher: ParsableCommand {
         commandName: "patcher",
         abstract: "Scans and patches macOS applications using Installomator.",
         version: AppConstants.patcherVersion,
-        subcommands: [Scan.self, Check.self, LightScan.self, Remove.self, RetryRateLimited.self, Stage.self, StageOnDemand.self, Apply.self, ApplyQuiet.self, EnsureTool.self, ResetHistory.self, ResetBrokenState.self, ResetLabel.self, RepairPermissions.self, CleanLogs.self, SendReport.self, TestWebhook.self, SyncMetadata.self, DialogDemo.self, SelfUpdateCommand.self, SelfUpdateApplyCommand.self],
+        subcommands: [Scan.self, Check.self, LightScan.self, Remove.self, RetryRateLimited.self, Stage.self, StageOnDemand.self, Apply.self, ApplyQuiet.self, EnsureTool.self, ResetHistory.self, ResetBrokenState.self, ResetLabel.self, ResetRollback.self, RepairPermissions.self, CleanLogs.self, SendReport.self, TestWebhook.self, SyncMetadata.self, DialogDemo.self, SelfUpdateCommand.self, SelfUpdateApplyCommand.self],
 //        defaultSubcommand: Scan.self
     )
 }
@@ -643,6 +643,43 @@ extension Patcher {
             } else {
                 Logger.log("⚠️ '\(label)' reset completed with \(errors) error(s) — check log for details.")
             }
+        }
+    }
+}
+
+extension Patcher {
+    struct ResetRollback: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "resetRollback",
+            abstract: "Delete the rollback store (kept installers) for all labels, or a single label if specified."
+        )
+
+        @Argument(help: "Installomator label whose rollback store to delete. Omit to delete every label's.")
+        var label: String?
+
+        @Flag(name: .long, help: "Also delete the store of a label that is held at a rolled-back version.")
+        var force = false
+
+        func run() throws {
+            Logger.log("Patcher Version: \(AppConstants.patcherVersion)")
+            Logger.log("Process ID: \(AppConstants.currentPid)")
+            configureLogging()
+            setupApplicationSupportFolders()
+
+            let labels = RollbackStore.labels().filter { label == nil || $0 == label }
+            if labels.isEmpty {
+                Logger.log("ℹ️ No rollback store found\(label.map { " for '\($0)'" } ?? "") — nothing to reset.")
+                cleanupAfterRun()
+                return
+            }
+            for name in labels {
+                if !force, let hold = RollbackStore.manifest(for: name)?.hold {
+                    Logger.log("⚠️ \(name) is held at v\(hold.version) — store kept. Release it first, or use --force.")
+                    continue
+                }
+                purgeRollbackStore(label: name, reason: "resetRollback")
+            }
+            cleanupAfterRun()
         }
     }
 }

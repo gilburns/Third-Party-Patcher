@@ -123,6 +123,7 @@ func runRemovalPass(labelFilter: String? = nil, dryRun: Bool = false,
             removeDiscoveredPlistIfPresent(label: label)
             removeScannedPlistIfPresent(label: label)
             removeStagedInstallFileIfPresent(label: label)
+            purgeRollbackStore(label: label, reason: "it is in RemovalLabels")
         }
 
         guard let identity else {
