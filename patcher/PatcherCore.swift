@@ -78,6 +78,7 @@ func setupApplicationSupportFolders(quiet: Bool = false) {
         AppConstants.managedMetadataFolderURL.path,
         AppConstants.patcherScannedFolderURL.path,
         AppConstants.removalIdentitiesFolderURL.path,
+        AppConstants.rollbackFolderURL.path,
         AppConstants.patcherTempFolderURL.path
     ]
     
@@ -1269,10 +1270,7 @@ func processScriptData(_ jsonDict: [String: Any], forceInstall: Bool = false, by
                 cleanDict["appNewVersion"] = appNewVersion
                 writeScannedPlist(label: label, jsonDict: cleanDict)
                 
-                removeDiscoveredPlistIfPresent(label: label)
-
-                // If the app's last-known paths were all on an external volume that is
-                // simply not mounted, keep the staged installer for when it reconnects.
+                // The app's last-known paths, read before the discovered plist is removed.
                 let prevPlistURL = AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(label).plist")
                 let prevPaths: [String]
                 if let data = try? Data(contentsOf: prevPlistURL),
@@ -1282,10 +1280,20 @@ func processScriptData(_ jsonDict: [String: Any], forceInstall: Bool = false, by
                 } else {
                     prevPaths = []
                 }
+
+                removeDiscoveredPlistIfPresent(label: label)
+
+                // If the app's last-known paths were all on an external volume that is
+                // simply not mounted, keep the staged installer for when it reconnects.
                 if !prevPaths.isEmpty && prevPaths.allSatisfy({ isOnUnmountedVolume($0) }) {
                     Logger.log("ℹ️ \(label) not found — install paths on an unmounted volume; staged installer retained")
                 } else {
                     removeStagedInstallFileIfPresent(label: label)
+                    // A rollback installer can't be downloaded again, so it is dropped only
+                    // when no last-known copy is still on disk (a missed detection keeps it).
+                    if !prevPaths.contains(where: { FileManager.default.fileExists(atPath: $0) }) {
+                        purgeRollbackStore(label: label, reason: "the app is no longer installed")
+                    }
                 }
             }
             return
@@ -2037,6 +2045,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                     }
                     Logger.log("⏭️ \(label) — no recorded install paths exist (app was removed) — discarding staged update")
                     removeStagedInstallFileIfPresent(label: label)
+                    purgeRollbackStore(label: label, reason: "the app was removed")
                     removeDiscoveredPlistIfPresent(label: label)
                     dialog?.setSkipped(item: dialogItem, reason: .appRemoved)
                     skippedCount += 1
@@ -2349,7 +2358,8 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                     }
                 }
 
-                try? fileManager.removeItem(at: stagedFileURL)
+                keepForRollbackOrDelete(stagedFileURL: stagedFileURL, label: label, type: type,
+                                        version: effectiveToVersion, plist: plist, prefs: prefs)
                 appendCacheInstallTimestamp(label: label, timestamp: iso.string(from: Date()), labelCacheURL: labelDirURL)
                 recordApplied(label: label, fromVersion: priorInstalledVersion, toVersion: effectiveToVersion, date: Date())
                 appendWebhookApplyResult(label: label, displayName: dialogItem.displayName,
@@ -3003,6 +3013,71 @@ private func postInstallVersion(label: String, plist: [String: Any]) -> String? 
     return nil
 }
 
+// MARK: - Rollback store
+
+/// After a successful install: moves the installer into the rollback store when the label
+/// is enrolled in RollbackLabels and eligible, otherwise deletes it as before. Any failure
+/// to keep it falls back to deleting, so a full or unwritable store never leaves the file
+/// behind in the staging cache, where it would be applied again.
+private func keepForRollbackOrDelete(stagedFileURL: URL, label: String, type: String,
+                                     version: String, plist: [String: Any], prefs: Preferences) {
+    defer { try? FileManager.default.removeItem(at: stagedFileURL) }   // no-op once moved
+    guard prefs.isRollbackEnrolled(label) else { return }
+    if let problem = RollbackStore.eligibilityProblem(type: type,
+                                                      cliInstaller: plist["CLIInstaller"] as? String,
+                                                      updateTool: plist["updateTool"] as? String) {
+        Logger.log("↩️ Rollback: \(label) is enrolled but can't be rolled back (\(problem)) — installer not kept")
+        return
+    }
+    guard !version.isEmpty else {
+        Logger.log("↩️ Rollback: \(label) installed an unknown version — installer not kept")
+        return
+    }
+    do {
+        let evicted = try RollbackStore.capture(label: label, installer: stagedFileURL, version: version,
+                                                type: type, teamID: plist["expectedTeamID"] as? String ?? "",
+                                                source: .applied)
+        Logger.log("↩️ Rollback: kept the \(label) v\(version) installer")
+        for old in evicted { Logger.verbose("↩️ Rollback: dropped \(label) v\(old.version)") }
+    } catch {
+        Logger.log("⚠️ Rollback: could not keep the \(label) v\(version) installer: \(error.localizedDescription)")
+    }
+}
+
+/// Deletes a label's rollback store, logging what happened. `reason` finishes the sentence
+/// "Rollback: removed the store for <label> — …".
+func purgeRollbackStore(label: String, reason: String) {
+    guard FileManager.default.fileExists(atPath: RollbackStore.labelDirectory(for: label).path) else { return }
+    do {
+        try RollbackStore.purge(label: label)
+        Logger.log("↩️ Rollback: removed the store for \(label) — \(reason)")
+    } catch {
+        Logger.log("⚠️ Rollback: could not remove the store for \(label): \(error.localizedDescription)")
+    }
+}
+
+/// Stage-phase upkeep: purges the stores of labels no longer enrolled (a held label keeps
+/// its store until released) and prunes files the manifests don't list.
+func rollbackStoreUpkeep(prefs: Preferences) {
+    for label in RollbackStore.labels() {
+        if !prefs.isRollbackEnrolled(label) {
+            if let hold = RollbackStore.manifest(for: label)?.hold {
+                Logger.log("⚠️ Rollback: \(label) is no longer in RollbackLabels but is held at v\(hold.version) — store kept until released")
+            } else {
+                purgeRollbackStore(label: label, reason: "no longer in RollbackLabels")
+                continue
+            }
+        }
+        do {
+            for path in try RollbackStore.pruneUnlisted(label: label) {
+                Logger.log("↩️ Rollback: removed \(label)/\(path), which the manifest does not list")
+            }
+        } catch {
+            Logger.log("⚠️ Rollback: could not tidy the store for \(label): \(error.localizedDescription)")
+        }
+    }
+}
+
 /// Writes the post-install metadata.json, recording installedTimestamp and preserving any
 /// unknownVersionCheckCount. Removes the staged-file keys (appNewVersion, downloadURL,
 /// stagedTimestamp) so the stage deduplication check does not falsely match on the next run.
@@ -3463,6 +3538,9 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
     } catch {
         Logger.log("❌ Error during staging: \(error)")
     }
+
+    // A single-label stage (self-service, ensure) leaves the rest of the store alone.
+    if labelFilter == nil { rollbackStoreUpkeep(prefs: prefs) }
 }
 
 enum DownloadResult {

@@ -223,6 +223,10 @@ During a profile replacement, the system updates payloads with the same 'Payload
 					<string>RemovalAppData</string>
 					<string>RemovalNotifyUser</string>
 				</array>
+				<key>Rollback</key>
+				<array>
+					<string>RollbackLabels</string>
+				</array>
 				<key>Scheduling</key>
 				<array>
 					<string>InitialScanDelayEnabled</string>
@@ -1323,6 +1327,22 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<string>string</string>
 			<key>pfm_value_placeholder</key>
 			<string>firefoxpkg amazonchime filezilla</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_description</key>
+			<string>Space-separated list of labels whose installers are kept so the app can be rolled back to its previous version. Patcher keeps the installer of the version it last installed and of the version before it. Supports wildcards, for example "microsoft*", and the tokens "@required" and "@optional" for every label in Required Labels or Optional Labels. Only labels that install an app by copying it (dmg, zip, tbz, appInDmgInZip) are kept: pkg types and labels using CLIInstaller or updateTool are skipped. Each kept installer uses disk space, so enrol only the apps you would need to roll back.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Rollback</string>
+			<key>pfm_name</key>
+			<string>RollbackLabels</string>
+			<key>pfm_title</key>
+			<string>Rollback Labels</string>
+			<key>pfm_type</key>
+			<string>string</string>
+			<key>pfm_value_placeholder</key>
+			<string>googlechrome zoom</string>
 		</dict>
 		<dict>
 			<key>pfm_app_min</key>

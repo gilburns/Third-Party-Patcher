@@ -242,6 +242,35 @@ struct Preferences {
             .filter { !$0.isEmpty && !removal.contains($0) }
     }
 
+    // MARK: - Rollback
+
+    /// Space-separated RollbackLabels entries, as configured: exact label names, `*` / `?`
+    /// wildcard patterns (matched like IgnoredLabels), and the tokens `@required` and
+    /// `@optional`, which stand for every label in RequiredLabels / OptionalLabels.
+    /// Use `isRollbackEnrolled(_:)` to test a label.
+    var rollbackLabelsConfigured: [String] {
+        guard let value = prefs["RollbackLabels"] as? String else { return [] }
+        return value.split(separator: " ").map(String.init).filter { !$0.isEmpty }
+    }
+
+    /// True when RollbackLabels enrols `label`, so its installers are kept in the rollback
+    /// store. Third Party Patcher's own label is never enrolled. Whether the label's type
+    /// can be rolled back at all is a separate question (RollbackStore.eligibilityProblem).
+    func isRollbackEnrolled(_ label: String) -> Bool {
+        guard label != SelfUpdate.label else { return false }
+        for entry in rollbackLabelsConfigured {
+            switch entry.lowercased() {
+            case "@required":
+                if requiredLabels.contains(label) { return true }
+            case "@optional":
+                if optionalLabels.contains(label) { return true }
+            default:
+                if NSPredicate(format: "self LIKE[c] %@", entry).evaluate(with: label) { return true }
+            }
+        }
+        return false
+    }
+
     // MARK: - App Removal
 
     /// Space-separated list of label names whose apps are removed from the Mac instead of
