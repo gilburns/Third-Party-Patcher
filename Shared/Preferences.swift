@@ -253,6 +253,13 @@ struct Preferences {
         return value.split(separator: " ").map(String.init).filter { !$0.isEmpty }
     }
 
+    /// Upper limit on the rollback store, in megabytes. 0 (the default) means no limit.
+    /// Over the limit, Patcher deletes kept installers that can be downloaded again first,
+    /// then previous versions, oldest first; a held label's installers are never deleted.
+    var rollbackMaxCacheMB: Int {
+        max(0, prefs["RollbackMaxCacheMB"] as? Int ?? 0)
+    }
+
     /// True when RollbackLabels enrols `label`, so its installers are kept in the rollback
     /// store. Third Party Patcher's own label is never enrolled. Whether the label's type
     /// can be rolled back at all is a separate question (RollbackStore.eligibilityProblem).
