@@ -88,6 +88,13 @@ indirect enum DialogText: Codable, Equatable {
     /// "They have been pending for **4 days**."
     case pendingForDays(count: Int, days: Int)
     case installationRequired
+    /// Rollback prompt: "Your IT team is rolling back **2 apps** to the version you had before."
+    case rollingBack(count: Int)
+    case rollbackCantBeDeferred
+    /// Rollback prompt side panel.
+    case rollbackPanel
+    /// Rollback prompt button.
+    case rollBackNow
     /// The side panel's deferral counts, and the hard deadline when there is one.
     case deferralStatus(daysPending: Int, userDeferrals: Int, autoDeferrals: Int, deadline: Date? = nil)
     /// Side panel badge: "**2 days** left to defer".
@@ -315,6 +322,21 @@ indirect enum DialogText: Codable, Equatable {
             return String(localized: "**Installation is required** — the maximum deferral deadline has been reached.",
                           table: "Dialogs", bundle: b,
                           comment: "Deferral prompt: the user can no longer defer")
+        case .rollingBack(let count):
+            return String(localized: "Your IT team is rolling back **\(count) apps** to the version you had before.",
+                          table: "Dialogs", bundle: b,
+                          comment: "Rollback prompt: apps are being returned to their previous version because of a problem with the latest one")
+        case .rollbackCantBeDeferred:
+            return String(localized: "**This can't be deferred.** Open apps will be quit, so save your work now.",
+                          table: "Dialogs", bundle: b,
+                          comment: "Rollback prompt: the user can't put the rollback off")
+        case .rollbackPanel:
+            return String(localized: "**Why a rollback?**\nThe latest version of these apps has a problem. They'll stay at this version until your IT team releases them.",
+                          table: "Dialogs", bundle: b,
+                          comment: "Rollback prompt side panel: a heading on its own line, then the explanation")
+        case .rollBackNow:
+            return String(localized: "Roll Back Now", table: "Dialogs", bundle: b,
+                          comment: "Rollback prompt button")
         case .deferralStatus(let days, let user, let auto, let deadline):
             guard let deadline else {
                 return String(localized: "**Deferral Status**\nDays pending: \(days)\nUser deferrals: \(user)\nAuto deferrals: \(auto)",

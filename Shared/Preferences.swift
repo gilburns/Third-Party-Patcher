@@ -246,7 +246,8 @@ struct Preferences {
 
     /// Space-separated RollbackLabels entries, as configured: exact label names, `*` / `?`
     /// wildcard patterns (matched like IgnoredLabels), and the tokens `@required` and
-    /// `@optional`, which stand for every label in RequiredLabels / OptionalLabels.
+    /// `@optional`, which stand for every label in RequiredLabels / OptionalLabels. A bare
+    /// `*` stands for both lists together.
     /// Use `isRollbackEnrolled(_:)` to test a label.
     var rollbackLabelsConfigured: [String] {
         guard let value = prefs["RollbackLabels"] as? String else { return [] }
@@ -260,9 +261,27 @@ struct Preferences {
         max(0, prefs["RollbackMaxCacheMB"] as? Int ?? 0)
     }
 
+    /// RollbackHold: labels to roll back to their previous version and hold there until
+    /// they are taken out of the list. Exact names only (no wildcards or tokens), since a
+    /// rollback is drastic. Third Party Patcher's own label is dropped.
+    var rollbackHoldConfigured: [String] {
+        guard let value = prefs["RollbackHold"] as? String else { return [] }
+        var seen = Set<String>()
+        return value.split(separator: " ").map(String.init)
+            .filter { !$0.isEmpty && $0 != SelfUpdate.label && seen.insert($0).inserted }
+    }
+
+    /// RollbackMessage: the admin's own text for the rollback prompt, such as why the apps
+    /// are being rolled back. Empty when not set.
+    var rollbackMessage: String {
+        (prefs["RollbackMessage"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// True when RollbackLabels enrols `label`, so its installers are kept in the rollback
-    /// store. Third Party Patcher's own label is never enrolled. Whether the label's type
-    /// can be rolled back at all is a separate question (RollbackStore.eligibilityProblem).
+    /// store. Third Party Patcher's own label is never enrolled. A bare `*` stands for
+    /// every label in RequiredLabels and OptionalLabels, not every label Patcher patches.
+    /// Whether the label's type can be rolled back at all is a separate question
+    /// (RollbackStore.eligibilityProblem).
     func isRollbackEnrolled(_ label: String) -> Bool {
         guard label != SelfUpdate.label else { return false }
         for entry in rollbackLabelsConfigured {
@@ -271,6 +290,8 @@ struct Preferences {
                 if requiredLabels.contains(label) { return true }
             case "@optional":
                 if optionalLabels.contains(label) { return true }
+            case "*":
+                if requiredLabels.contains(label) || optionalLabels.contains(label) { return true }
             default:
                 if NSPredicate(format: "self LIKE[c] %@", entry).evaluate(with: label) { return true }
             }

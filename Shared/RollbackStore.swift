@@ -50,6 +50,32 @@ nonisolated struct RollbackHoldState: Codable, Equatable {
     var since: Date
 }
 
+/// Failed rollbacks of a label to `version`. After the apply-failure threshold the rollback
+/// pass gives up until the label is taken out of RollbackHold.
+nonisolated struct RollbackAttempt: Codable, Equatable {
+    var version: String
+    var failures: Int
+    var lastDate: Date
+    var gaveUp: Bool
+}
+
+/// What the rollback pass does for a label in RollbackHold, given its manifest and the
+/// version on disk.
+nonisolated enum RollbackDecision: Equatable {
+    /// Install `entry`. `drift` is true when a held app moved off its held version (its
+    /// own updater is probably still on), so it is rolled back again.
+    case rollBack(RollbackEntry, drift: Bool)
+    /// Already rolled back and still at the held version: nothing to do.
+    case holding
+    /// The installed version is already the previous one, without a hold recorded: record
+    /// the hold, nothing to install.
+    case alreadyAtPrevious(String)
+    /// Rolling back to `version` failed too often; not retried until RollbackHold changes.
+    case gaveUp(version: String, failures: Int)
+    /// Can't roll back: why.
+    case notReady(String)
+}
+
 /// The last attempt to seed a label (download the installed version at enrolment) that
 /// did not end in a kept installer.
 nonisolated struct RollbackSeedAttempt: Codable, Equatable {
@@ -89,6 +115,9 @@ nonisolated struct RollbackManifest: Codable, Equatable {
     /// Seeding and the bundle archive skip them, so the store doesn't refill and evict
     /// the same version on every run. A forward install of the version clears it.
     var evictedForCap: [String]?
+    /// Failed rollbacks, while the label is in RollbackHold. Cleared by a successful
+    /// rollback and when the label leaves RollbackHold.
+    var rollbackAttempt: RollbackAttempt?
 
     func entry(for version: String?) -> RollbackEntry? {
         guard let version else { return nil }
@@ -133,6 +162,37 @@ nonisolated struct RollbackManifest: Codable, Equatable {
         if installedVersion == current  { return previousEntry }
         if installedVersion == previous { return nil }
         return currentEntry
+    }
+
+    /// What the rollback pass does for this label (in RollbackHold) with `installedVersion`
+    /// on disk. A hold pins the target to the held version, so an app that updated itself
+    /// goes back to the same version, not to whatever the slots would pick.
+    func rollbackDecision(installedVersion: String) -> RollbackDecision {
+        let target: RollbackEntry
+        var drift = false
+        if let hold {
+            if installedVersion == hold.version { return .holding }
+            guard let e = entry(for: hold.version) else {
+                return .notReady("the installer for held version \(hold.version) is no longer kept")
+            }
+            target = e
+            drift = true
+        } else {
+            if let previous, installedVersion == previous { return .alreadyAtPrevious(previous) }
+            guard let e = rollbackTarget(installedVersion: installedVersion) else {
+                if installedVersion == current {
+                    return .notReady(previous == nil
+                        ? "no previous version is kept yet"
+                        : "the installer for previous version \(previous!) is no longer kept")
+                }
+                return .notReady("no installer is kept")
+            }
+            target = e
+        }
+        if let attempt = rollbackAttempt, attempt.gaveUp, attempt.version == target.version {
+            return .gaveUp(version: attempt.version, failures: attempt.failures)
+        }
+        return .rollBack(target, drift: drift)
     }
 }
 
@@ -299,6 +359,66 @@ nonisolated enum RollbackStore {
     static func recordSeedFailure(label: String, attempt: RollbackSeedAttempt) throws {
         var manifest = manifest(for: label) ?? RollbackManifest()
         manifest.seedAttempt = attempt
+        try save(manifest, for: label)
+    }
+
+    // MARK: Hold
+
+    /// The kept installer of `entry` on disk.
+    static func fileURL(of entry: RollbackEntry, label: String) -> URL {
+        labelDirectory(for: label).appendingPathComponent(entry.file)
+    }
+
+    /// Labels whose manifest records a hold (rolled back and held).
+    static func heldLabels() -> [String] {
+        labels().filter { manifest(for: $0)?.hold != nil }
+    }
+
+    /// Records that `label` was rolled back to `version` and is held there. Clears any
+    /// failed-attempt record.
+    static func setHold(label: String, version: String, date: Date = Date()) throws {
+        var manifest = manifest(for: label) ?? RollbackManifest()
+        manifest.hold = RollbackHoldState(version: version, since: date)
+        manifest.rollbackAttempt = nil
+        try save(manifest, for: label)
+    }
+
+    /// Clears the hold and any failed-attempt record. Returns the hold that was cleared.
+    @discardableResult
+    static func clearHold(label: String) throws -> RollbackHoldState? {
+        guard var manifest = manifest(for: label) else { return nil }
+        let old = manifest.hold
+        guard old != nil || manifest.rollbackAttempt != nil else { return nil }
+        manifest.hold = nil
+        manifest.rollbackAttempt = nil
+        try save(manifest, for: label)
+        return old
+    }
+
+    /// Counts a failed rollback to `version`. At `threshold` failures (minimum 1) the
+    /// attempt is marked given up. Returns the updated record.
+    @discardableResult
+    static func recordRollbackFailure(label: String, version: String, threshold: Int,
+                                      date: Date = Date()) throws -> RollbackAttempt {
+        var manifest = manifest(for: label) ?? RollbackManifest()
+        var attempt = manifest.rollbackAttempt?.version == version
+            ? manifest.rollbackAttempt!
+            : RollbackAttempt(version: version, failures: 0, lastDate: date, gaveUp: false)
+        attempt.failures += 1
+        attempt.lastDate = date
+        attempt.gaveUp = attempt.failures >= max(threshold, 1)
+        manifest.rollbackAttempt = attempt
+        try save(manifest, for: label)
+        return attempt
+    }
+
+    /// Deletes one entry and its installer, for a file that failed its integrity check.
+    /// Unlike `evict`, the version is not marked, so a real capture can bring it back.
+    static func removeEntry(label: String, version: String) throws {
+        guard var manifest = manifest(for: label), let e = manifest.entry(for: version) else { return }
+        let dir = labelDirectory(for: label).appendingPathComponent(e.file).deletingLastPathComponent()
+        if FileManager.default.fileExists(atPath: dir.path) { try FileManager.default.removeItem(at: dir) }
+        manifest.entries.removeAll { $0.version == version }
         try save(manifest, for: label)
     }
 

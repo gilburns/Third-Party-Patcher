@@ -41,10 +41,23 @@ struct RollbackEnrolmentTests {
         #expect(!both.isRollbackEnrolled("firefox"))
     }
 
-    @Test func starEnrolsEverythingButPatchersOwnLabel() {
-        let prefs = Preferences(testPrefs: ["RollbackLabels": "*"])
-        #expect(prefs.isRollbackEnrolled("anything"))
+    @Test func bareStarEnrolsRequiredAndOptionalOnly() {
+        let prefs = Preferences(testPrefs: ["RollbackLabels": "*",
+                                            "RequiredLabels": "zoom \(SelfUpdate.label)",
+                                            "OptionalLabels": "slack"])
+        #expect(prefs.isRollbackEnrolled("zoom"))
+        #expect(prefs.isRollbackEnrolled("slack"))
+        #expect(!prefs.isRollbackEnrolled("anything"))
         #expect(!prefs.isRollbackEnrolled(SelfUpdate.label))
+    }
+
+    @Test func holdListIsExactNamesDeduplicated() {
+        let prefs = Preferences(testPrefs: ["RollbackHold": " zoom  slack zoom \(SelfUpdate.label) ",
+                                            "RollbackMessage": "  Zoom 6.2 crashes on launch.\n"])
+        #expect(prefs.rollbackHoldConfigured == ["zoom", "slack"])
+        #expect(prefs.rollbackMessage == "Zoom 6.2 crashes on launch.")
+        #expect(Preferences(testPrefs: [:]).rollbackHoldConfigured.isEmpty)
+        #expect(Preferences(testPrefs: [:]).rollbackMessage.isEmpty)
     }
 }
 
@@ -364,5 +377,137 @@ struct RollbackSeedAndCapTests {
         #expect(m.seedAttempt == attempt)
         #expect(m.entries.isEmpty)
         #expect(try RollbackStore.pruneUnlisted(label: label).isEmpty)   // a bare manifest survives upkeep
+    }
+}
+
+// MARK: - Rollback decision and hold
+
+struct RollbackHoldTests {
+
+    private func entry(_ version: String) -> RollbackEntry {
+        RollbackEntry(version: version, file: "\(version)/App.dmg", type: "dmg", teamID: "ABCDE12345",
+                      sizeBytes: 100, sha256: "x", capturedDate: Date(timeIntervalSince1970: 0), source: .applied)
+    }
+
+    /// current 2.0, previous 1.0, both kept.
+    private func twoSlots() -> RollbackManifest {
+        var m = RollbackManifest()
+        _ = m.recordForwardInstall(entry("1.0"))
+        _ = m.recordForwardInstall(entry("2.0"))
+        return m
+    }
+
+    @Test func atCurrentRollsBackToPrevious() {
+        #expect(twoSlots().rollbackDecision(installedVersion: "2.0") == .rollBack(entry("1.0"), drift: false))
+    }
+
+    @Test func alreadyAtPreviousWithoutAHoldJustRecordsIt() {
+        #expect(twoSlots().rollbackDecision(installedVersion: "1.0") == .alreadyAtPrevious("1.0"))
+    }
+
+    @Test func changedOutsidePatcherGoesToCurrent() {
+        #expect(twoSlots().rollbackDecision(installedVersion: "2.5") == .rollBack(entry("2.0"), drift: false))
+    }
+
+    @Test func heldAtItsVersionDoesNothing() {
+        var m = twoSlots()
+        m.hold = RollbackHoldState(version: "1.0", since: Date())
+        #expect(m.rollbackDecision(installedVersion: "1.0") == .holding)
+    }
+
+    @Test func driftWhileHeldGoesBackToTheHeldVersion() {
+        var m = twoSlots()
+        m.hold = RollbackHoldState(version: "1.0", since: Date())
+        // The app updated itself to 2.0 (current): the slots alone would pick 1.0 too, but
+        // to 2.5 they'd pick current 2.0. The hold pins 1.0 either way.
+        #expect(m.rollbackDecision(installedVersion: "2.0") == .rollBack(entry("1.0"), drift: true))
+        #expect(m.rollbackDecision(installedVersion: "2.5") == .rollBack(entry("1.0"), drift: true))
+    }
+
+    @Test func notReadyWithoutAPreviousInstaller() {
+        var seeded = RollbackManifest()
+        _ = seeded.recordForwardInstall(entry("2.0"))
+        guard case .notReady = seeded.rollbackDecision(installedVersion: "2.0") else {
+            Issue.record("expected notReady"); return
+        }
+        var evicted = twoSlots()
+        evicted.entries.removeAll { $0.version == "1.0" }
+        guard case .notReady(let why) = evicted.rollbackDecision(installedVersion: "2.0") else {
+            Issue.record("expected notReady"); return
+        }
+        #expect(why.contains("1.0"))
+        #expect(RollbackManifest().rollbackDecision(installedVersion: "2.0") == .notReady("no installer is kept"))
+    }
+
+    @Test func givingUpBlocksOnlyThatTarget() {
+        var m = twoSlots()
+        m.rollbackAttempt = RollbackAttempt(version: "1.0", failures: 3, lastDate: Date(), gaveUp: true)
+        #expect(m.rollbackDecision(installedVersion: "2.0") == .gaveUp(version: "1.0", failures: 3))
+        // A different target (the app moved off both slots) is tried.
+        #expect(m.rollbackDecision(installedVersion: "2.5") == .rollBack(entry("2.0"), drift: false))
+        m.rollbackAttempt?.gaveUp = false
+        #expect(m.rollbackDecision(installedVersion: "2.0") == .rollBack(entry("1.0"), drift: false))
+    }
+
+    @Test func holdMakesTheCapPlanSkipTheLabel() {
+        var m = twoSlots()
+        m.hold = RollbackHoldState(version: "1.0", since: Date())
+        #expect(RollbackStore.evictionPlan(manifests: ["a": m], latestVersions: ["a": "2.0"], capBytes: 1).isEmpty)
+    }
+
+    @Test func failuresCountUpToGivingUpAndHoldClearsThem() throws {
+        let label = "test-\(UUID().uuidString)"
+        defer { try? RollbackStore.purge(label: label) }
+
+        var a = try RollbackStore.recordRollbackFailure(label: label, version: "1.0", threshold: 2)
+        #expect(a.failures == 1 && !a.gaveUp)
+        a = try RollbackStore.recordRollbackFailure(label: label, version: "1.0", threshold: 2)
+        #expect(a.failures == 2 && a.gaveUp)
+        // A different target starts over.
+        a = try RollbackStore.recordRollbackFailure(label: label, version: "0.9", threshold: 2)
+        #expect(a.failures == 1 && a.version == "0.9")
+
+        try RollbackStore.setHold(label: label, version: "0.9", date: Date(timeIntervalSince1970: 5))
+        var m = try #require(RollbackStore.manifest(for: label))
+        #expect(m.hold == RollbackHoldState(version: "0.9", since: Date(timeIntervalSince1970: 5)))
+        #expect(m.rollbackAttempt == nil)
+        #expect(RollbackStore.heldLabels().contains(label))
+
+        #expect(try RollbackStore.clearHold(label: label)?.version == "0.9")
+        m = try #require(RollbackStore.manifest(for: label))
+        #expect(m.hold == nil)
+        #expect(!RollbackStore.heldLabels().contains(label))
+        #expect(try RollbackStore.clearHold(label: label) == nil)
+    }
+
+    @Test func removeEntryDeletesTheFileWithoutMarkingIt() throws {
+        let label = "test-\(UUID().uuidString)"
+        defer { try? RollbackStore.purge(label: label) }
+        let fm = FileManager.default
+        let dir = AppConstants.patcherCacheFolderURL.appendingPathComponent(label)
+        defer { try? fm.removeItem(at: dir) }
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("App.dmg")
+        try Data("1".utf8).write(to: file)
+        try RollbackStore.capture(label: label, installer: file, version: "1.0", type: "dmg",
+                                  teamID: "ABCDE12345", source: .applied)
+        let kept = try #require(RollbackStore.manifest(for: label)?.currentEntry)
+        #expect(fm.fileExists(atPath: RollbackStore.fileURL(of: kept, label: label).path))
+
+        try RollbackStore.removeEntry(label: label, version: "1.0")
+        let m = try #require(RollbackStore.manifest(for: label))
+        #expect(m.entries.isEmpty)
+        #expect(!m.wasEvictedForCap("1.0"))
+        #expect(!fm.fileExists(atPath: RollbackStore.fileURL(of: kept, label: label).path))
+    }
+}
+
+struct RollbackDialogTextTests {
+    /// The plural form only (the singular comes from PatcherNotifier.app's catalog, which
+    /// tests can't rely on being installed).
+    @Test func rollbackPromptText() {
+        #expect(DialogText.rollingBack(count: 2).text == "Your IT team is rolling back **2 apps** to the version you had before.")
+        #expect(DialogText.rollBackNow.text == "Roll Back Now")
+        #expect(DialogText.rollbackPanel.text.hasPrefix("**Why a rollback?**\n"))
     }
 }
