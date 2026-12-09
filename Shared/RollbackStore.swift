@@ -50,6 +50,28 @@ nonisolated struct RollbackHoldState: Codable, Equatable {
     var since: Date
 }
 
+/// The last attempt to seed a label (download the installed version at enrolment) that
+/// did not end in a kept installer.
+nonisolated struct RollbackSeedAttempt: Codable, Equatable {
+    /// The label's appNewVersion when the attempt was made.
+    var appNewVersion: String
+    var date: Date
+    var reason: String
+    /// True when retrying can't help until the vendor serves another version (the download
+    /// was a different version, or its version couldn't be read). False for failures worth
+    /// retrying later, such as a failed download.
+    var waitForNewVersion: Bool
+
+    /// Hours before a retryable failure is tried again.
+    static let retryHours = 24.0
+
+    /// True when seeding should not be tried for `appNewVersion` at `now`.
+    func blocks(appNewVersion current: String, now: Date = Date()) -> Bool {
+        guard current == appNewVersion else { return false }
+        return waitForNewVersion || now.timeIntervalSince(date) < Self.retryHours * 3600
+    }
+}
+
 /// A label's manifest.json: the kept entries and the two slots that point at them.
 ///
 /// Slots move only on a forward install. A rollback or a re-apply never moves them, so
@@ -61,6 +83,12 @@ nonisolated struct RollbackManifest: Codable, Equatable {
     /// The version `current` replaced.
     var previous: String?
     var hold: RollbackHoldState?
+    /// Set when seeding failed; cleared by any capture.
+    var seedAttempt: RollbackSeedAttempt?
+    /// Versions whose installers were deleted to keep the store under RollbackMaxCacheMB.
+    /// Seeding and the bundle archive skip them, so the store doesn't refill and evict
+    /// the same version on every run. A forward install of the version clears it.
+    var evictedForCap: [String]?
 
     func entry(for version: String?) -> RollbackEntry? {
         guard let version else { return nil }
@@ -80,10 +108,19 @@ nonisolated struct RollbackManifest: Codable, Equatable {
         entries.append(entry)
         current  = entry.version
         previous = newPrevious
+        seedAttempt = nil
         let keep = Set([current, previous].compactMap { $0 })
         let evicted = entries.filter { !keep.contains($0.version) }
         entries.removeAll { !keep.contains($0.version) }
+        let capped = (evictedForCap ?? []).filter { keep.contains($0) && $0 != entry.version }
+        evictedForCap = capped.isEmpty ? nil : capped
         return evicted
+    }
+
+    /// True when `version` was dropped for the size cap and shouldn't be re-captured
+    /// except by a real install.
+    func wasEvictedForCap(_ version: String) -> Bool {
+        evictedForCap?.contains(version) == true
     }
 
     /// The entry a rollback installs, given the version on disk:
@@ -207,6 +244,62 @@ nonisolated enum RollbackStore {
                           .replacingOccurrences(of: ":", with: "_")
         if name.isEmpty || name.hasPrefix(".") { name = "_" + name }
         return name
+    }
+
+    // MARK: Size cap
+
+    /// One entry to delete to bring the store under the cap.
+    struct Eviction: Equatable {
+        let label: String
+        let version: String
+        let bytes: Int64
+    }
+
+    /// The entries to delete, in order, to bring `manifests` (label → manifest) under
+    /// `capBytes`. Nothing when the cap is 0 or already met. Held labels are never touched.
+    /// Order:
+    /// 1. current entries whose version is the vendor's latest (`latestVersions`, label →
+    ///    appNewVersion), largest first — they can be downloaded again;
+    /// 2. previous entries, oldest capture first — the label stops being rollback-ready.
+    /// When only held labels are left the plan stops short of the cap.
+    static func evictionPlan(manifests: [String: RollbackManifest], latestVersions: [String: String],
+                             capBytes: Int64) -> [Eviction] {
+        var total = manifests.values.reduce(Int64(0)) { $0 + $1.entries.reduce(0) { $0 + $1.sizeBytes } }
+        guard capBytes > 0, total > capBytes else { return [] }
+
+        let unheld = manifests.filter { $0.value.hold == nil }.sorted { $0.key < $1.key }
+        let downloadable = unheld.compactMap { label, m -> (String, RollbackEntry)? in
+            guard let e = m.currentEntry, latestVersions[label] == e.version else { return nil }
+            return (label, e)
+        }.sorted { $0.1.sizeBytes > $1.1.sizeBytes }
+        let previous = unheld.compactMap { label, m in m.previousEntry.map { (label, $0) } }
+            .sorted { $0.1.capturedDate < $1.1.capturedDate }
+
+        var plan: [Eviction] = []
+        for (label, e) in downloadable + previous {
+            guard total > capBytes else { break }
+            plan.append(Eviction(label: label, version: e.version, bytes: e.sizeBytes))
+            total -= e.sizeBytes
+        }
+        return plan
+    }
+
+    /// Deletes one entry's installer for the size cap. The slot pointers stay, so the
+    /// rollback target rules still see the version; the entry is just no longer kept.
+    static func evict(label: String, version: String) throws {
+        guard var manifest = manifest(for: label), let e = manifest.entry(for: version) else { return }
+        let dir = labelDirectory(for: label).appendingPathComponent(e.file).deletingLastPathComponent()
+        if FileManager.default.fileExists(atPath: dir.path) { try FileManager.default.removeItem(at: dir) }
+        manifest.entries.removeAll { $0.version == version }
+        if !manifest.wasEvictedForCap(version) { manifest.evictedForCap = (manifest.evictedForCap ?? []) + [version] }
+        try save(manifest, for: label)
+    }
+
+    /// Records a seeding failure in the label's manifest, creating it if needed.
+    static func recordSeedFailure(label: String, attempt: RollbackSeedAttempt) throws {
+        var manifest = manifest(for: label) ?? RollbackManifest()
+        manifest.seedAttempt = attempt
+        try save(manifest, for: label)
     }
 
     // MARK: Cleanup

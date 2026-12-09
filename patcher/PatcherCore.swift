@@ -2300,6 +2300,8 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                 } else {
                     targets  = resolvedTargets
                     toDelete = resolvedToDelete
+                    archiveOutgoingBundleForRollback(label: label, plist: plist, foundInstalls: foundInstalls,
+                                                     newVersion: appNewVersion, prefs: prefs)
                 }
 
                 success = installAppFromStagedFile(
@@ -3042,6 +3044,7 @@ private func keepForRollbackOrDelete(stagedFileURL: URL, label: String, type: St
     } catch {
         Logger.log("⚠️ Rollback: could not keep the \(label) v\(version) installer: \(error.localizedDescription)")
     }
+    enforceRollbackCap(prefs: prefs)
 }
 
 /// Deletes a label's rollback store, logging what happened. `reason` finishes the sentence
@@ -3056,9 +3059,233 @@ func purgeRollbackStore(label: String, reason: String) {
     }
 }
 
+/// Reads a discovered plist, or nil.
+private func discoveredPlist(for label: String) -> [String: Any]? {
+    let url = AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(label).plist")
+    guard let data = try? Data(contentsOf: url) else { return nil }
+    return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+}
+
+/// Why a label's installers can't be kept, from its discovered plist, or nil when they can.
+private func rollbackProblem(_ plist: [String: Any]) -> String? {
+    RollbackStore.eligibilityProblem(type: plist["type"] as? String ?? "",
+                                     cliInstaller: plist["CLIInstaller"] as? String,
+                                     updateTool: plist["updateTool"] as? String)
+}
+
+private func formattedBytes(_ bytes: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+}
+
+/// Deletes kept installers until the store fits RollbackMaxCacheMB (see
+/// RollbackStore.evictionPlan for the order). Logs when held labels alone exceed it.
+func enforceRollbackCap(prefs: Preferences) {
+    let capMB = prefs.rollbackMaxCacheMB
+    guard capMB > 0 else { return }
+    let capBytes = Int64(capMB) * 1_048_576
+    var manifests: [String: RollbackManifest] = [:]
+    var latest: [String: String] = [:]
+    for label in RollbackStore.labels() {
+        guard let m = RollbackStore.manifest(for: label) else { continue }
+        manifests[label] = m
+        if let v = discoveredPlist(for: label)?["appNewVersion"] as? String, !v.isEmpty { latest[label] = v }
+    }
+    for e in RollbackStore.evictionPlan(manifests: manifests, latestVersions: latest, capBytes: capBytes) {
+        do {
+            try RollbackStore.evict(label: e.label, version: e.version)
+            Logger.log("↩️ Rollback: deleted the \(e.label) v\(e.version) installer (\(formattedBytes(e.bytes))) to stay under RollbackMaxCacheMB (\(capMB) MB)")
+        } catch {
+            Logger.log("⚠️ Rollback: could not delete the \(e.label) v\(e.version) installer: \(error.localizedDescription)")
+        }
+    }
+    let total = RollbackStore.totalBytes()
+    if total > capBytes {
+        Logger.log("⚠️ Rollback: the store holds \(formattedBytes(total)), over RollbackMaxCacheMB (\(capMB) MB); the rest belongs to held labels and is kept")
+    }
+}
+
+/// Seeding: for each enrolled, eligible label that is up to date and has no kept
+/// installer for its installed version, downloads that version once, so the first update
+/// after enrolment leaves a version to roll back to. Kept only when the download's Team
+/// ID verifies and its version is the installed version.
+private func seedRollbackStore(prefs: Preferences, bandwidthLimit: String?) {
+    let capBytes = Int64(prefs.rollbackMaxCacheMB) * 1_048_576
+    let fm = FileManager.default
+    let plists = ((try? fm.contentsOfDirectory(at: AppConstants.patcherDiscoveredFolderURL, includingPropertiesForKeys: nil)) ?? [])
+        .filter { $0.pathExtension == "plist" }
+        .map { $0.deletingPathExtension().lastPathComponent }
+        .sorted()
+
+    for label in plists where prefs.isRollbackEnrolled(label) {
+        guard let plist = discoveredPlist(for: label), rollbackProblem(plist) == nil else { continue }
+        let installed = plist["installedVersion"] as? String ?? ""
+        let latest    = plist["appNewVersion"] as? String ?? ""
+        guard plist["updateStatus"] as? String == UpdateStatus.upToDate.rawValue, !installed.isEmpty,
+              latest.compare(installed, options: .numeric) == .orderedSame else { continue }
+        if prefs.ignoreAppsInHomeFolder,
+           let installs = plist["foundInstalls"] as? [[String: Any]], !installs.isEmpty,
+           installs.allSatisfy({ ($0["path"] as? String ?? "").hasPrefix("/Users/") }) { continue }
+
+        let manifest = RollbackStore.manifest(for: label)
+        if manifest?.hold != nil || manifest?.entry(for: installed) != nil
+            || manifest?.wasEvictedForCap(installed) == true
+            || manifest?.seedAttempt?.blocks(appNewVersion: latest) == true { continue }
+
+        if capBytes > 0, RollbackStore.totalBytes() >= capBytes {
+            Logger.log("↩️ Rollback: the store is at RollbackMaxCacheMB — seeding paused")
+            return
+        }
+
+        guard let urlString = plist["downloadURL"] as? String, let url = URL(string: urlString),
+              let teamID = plist["expectedTeamID"] as? String, !teamID.isEmpty,
+              let type = plist["type"] as? String else { continue }
+
+        func fail(_ reason: String, waitForNewVersion: Bool) {
+            Logger.log("↩️ Rollback: could not seed \(label) v\(installed) — \(reason)")
+            do {
+                try RollbackStore.recordSeedFailure(label: label, attempt: RollbackSeedAttempt(
+                    appNewVersion: latest, date: Date(), reason: reason, waitForNewVersion: waitForNewVersion))
+            } catch {
+                Logger.log("⚠️ Rollback: could not record the seeding failure for \(label): \(error.localizedDescription)")
+            }
+        }
+
+        Logger.log("--------------------------------------------------")
+        Logger.log("↩️ Rollback: seeding \(label) v\(installed) (the installed version)")
+        let workDir = AppConstants.patcherTempFolderURL.appendingPathComponent("rollback-seed-\(UUID().uuidString)")
+        do { try fm.createDirectory(at: workDir, withIntermediateDirectories: true) } catch {
+            Logger.log("⚠️ Rollback: could not create a work folder for \(label): \(error.localizedDescription)")
+            continue
+        }
+        defer { try? fm.removeItem(at: workDir) }
+        let file = workDir.appendingPathComponent(resolveDownloadFilename(from: url, label: label, type: type))
+
+        switch downloadFile(from: url, to: file, bandwidthLimit: bandwidthLimit,
+                            curlOptions: plist["curlOptions"] as? String) {
+        case .success:
+            break
+        case .httpError(let status):
+            fail("download failed (HTTP \(status))", waitForNewVersion: false); continue
+        case .failed:
+            fail("download failed", waitForNewVersion: false); continue
+        }
+
+        guard verifyTeamID(downloadedFilePath: file.path, type: type, expectedTeamID: teamID, label: label) else {
+            fail("Team ID verification failed", waitForNewVersion: true); continue
+        }
+
+        // appCustomVersion labels report versions in their own scheme, so the file's
+        // version isn't comparable; trust the label, as staging does.
+        if ((plist["appCustomVersion"] as? String) ?? "").isEmpty {
+            guard let fileVersion = extractVersionFromDownloadedApp(
+                filePath: file.path, type: type, versionKey: plist["versionKey"] as? String,
+                packageID: plist["packageID"] as? String, appName: plist["appName"] as? String,
+                name: plist["name"] as? String, label: label) else {
+                fail("the download's version could not be read", waitForNewVersion: true); continue
+            }
+            guard fileVersion.compare(installed, options: .numeric) == .orderedSame else {
+                fail("the vendor now serves v\(fileVersion)", waitForNewVersion: true); continue
+            }
+        }
+
+        do {
+            try RollbackStore.capture(label: label, installer: file, version: installed, type: type,
+                                      teamID: teamID, source: .seeded)
+            Logger.log("↩️ Rollback: seeded \(label) v\(installed)")
+        } catch {
+            fail("could not keep the download: \(error.localizedDescription)", waitForNewVersion: false)
+        }
+    }
+}
+
+/// When staging downloaded an update that turned out to be the installed version, keeps
+/// it as the label's seed instead of discarding it, if the label wants one. Returns true
+/// when the file was taken.
+private func seedFromStagingDownload(label: String, file: URL, version: String, plist: [String: Any],
+                                     prefs: Preferences) -> Bool {
+    guard prefs.isRollbackEnrolled(label), rollbackProblem(plist) == nil,
+          let type = plist["type"] as? String else { return false }
+    let manifest = RollbackStore.manifest(for: label)
+    guard manifest?.hold == nil, manifest?.entry(for: version) == nil,
+          manifest?.wasEvictedForCap(version) != true else { return false }
+    do {
+        try RollbackStore.capture(label: label, installer: file, version: version, type: type,
+                                  teamID: plist["expectedTeamID"] as? String ?? "", source: .seeded)
+        Logger.log("↩️ Rollback: kept the download as the \(label) v\(version) seed")
+        return true
+    } catch {
+        Logger.log("⚠️ Rollback: could not keep the \(label) v\(version) download: \(error.localizedDescription)")
+        return false
+    }
+}
+
+/// Just before an update replaces an enrolled app whose installed version has no kept
+/// installer (it was behind when enrolled, so it couldn't be seeded), zips the outgoing
+/// bundle into the store, so the update leaves a version to roll back to. The archive is
+/// a zip holding one .app and installs through the zip path. A failure never blocks the
+/// update.
+private func archiveOutgoingBundleForRollback(label: String, plist: [String: Any],
+                                              foundInstalls: [[String: Any]], newVersion: String,
+                                              prefs: Preferences) {
+    guard prefs.isRollbackEnrolled(label), rollbackProblem(plist) == nil else { return }
+    let prior = plist["installedVersion"] as? String ?? ""
+    guard !prior.isEmpty, prior != newVersion else { return }
+    let manifest = RollbackStore.manifest(for: label)
+    guard manifest?.hold == nil else { return }
+
+    let fm = FileManager.default
+    let copies = foundInstalls.filter {
+        guard let path = $0["path"] as? String else { return false }
+        return path.hasSuffix(".app") && fm.fileExists(atPath: path)
+    }
+    guard let install = copies.first(where: { $0["version"] as? String == prior }) ?? copies.first,
+          let appPath = install["path"] as? String else { return }
+    let version = (install["version"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? prior
+    guard manifest?.entry(for: version) == nil, manifest?.wasEvictedForCap(version) != true else { return }
+
+    let teamID = plist["expectedTeamID"] as? String ?? ""
+    guard !teamID.isEmpty, extractTeamID(fromApp: appPath) == teamID else {
+        Logger.log("↩️ Rollback: not archiving \(appPath) — its Team ID is not \(teamID)")
+        return
+    }
+
+    let workDir = AppConstants.patcherTempFolderURL.appendingPathComponent("rollback-bundle-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: workDir) }
+    let zip = workDir.appendingPathComponent(((appPath as NSString).lastPathComponent as NSString)
+        .deletingPathExtension + ".zip")
+    let start = Date()
+    do {
+        try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+        let ditto = Process()
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        ditto.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", appPath, zip.path]
+        ditto.standardOutput = Pipe()
+        ditto.standardError = Pipe()
+        try ditto.run()
+        ditto.waitUntilExit()
+        guard ditto.terminationStatus == 0 else {
+            Logger.log("⚠️ Rollback: could not archive \(appPath) (ditto exit \(ditto.terminationStatus)) — updating without it")
+            return
+        }
+        try RollbackStore.capture(label: label, installer: zip, version: version, type: "zip",
+                                  teamID: teamID, source: .bundle)
+        let size = RollbackStore.manifest(for: label)?.entry(for: version)?.sizeBytes ?? 0
+        Logger.log("↩️ Rollback: archived the outgoing \(label) v\(version) (\(formattedBytes(size)), \(String(format: "%.1f", Date().timeIntervalSince(start)))s)")
+    } catch {
+        Logger.log("⚠️ Rollback: could not archive \(appPath): \(error.localizedDescription) — updating without it")
+    }
+}
+
 /// Stage-phase upkeep: purges the stores of labels no longer enrolled (a held label keeps
-/// its store until released) and prunes files the manifests don't list.
-func rollbackStoreUpkeep(prefs: Preferences) {
+/// its store until released), prunes files the manifests don't list, seeds newly enrolled
+/// labels, then enforces RollbackMaxCacheMB.
+func rollbackStoreUpkeep(prefs: Preferences, bandwidthLimit: String?) {
+    pruneRollbackStore(prefs: prefs)
+    seedRollbackStore(prefs: prefs, bandwidthLimit: bandwidthLimit)
+    enforceRollbackCap(prefs: prefs)
+}
+
+private func pruneRollbackStore(prefs: Preferences) {
     for label in RollbackStore.labels() {
         if !prefs.isRollbackEnrolled(label) {
             if let hold = RollbackStore.manifest(for: label)?.hold {
@@ -3464,7 +3691,10 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
 
                 if versionOrder == .orderedSame {
                     Logger.log("👍 No update needed — downloaded version matches installed (\(downloadedVersion))")
-                    try? fileManager.removeItem(at: destinationURL)
+                    if !seedFromStagingDownload(label: label, file: destinationURL, version: installedVersion,
+                                                plist: plist, prefs: prefs) {
+                        try? fileManager.removeItem(at: destinationURL)
+                    }
                     updateDiscoveredPlist(label: label, updates: ["appNewVersion": downloadedVersion])
                     writeUnknownCheckMetadata(label: label, timestamp: iso.string(from: Date()), appNewVersion: appNewVersion, labelCacheURL: labelCacheURL)
                     unknownCheckedUpToDateCount += 1
@@ -3540,7 +3770,7 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
     }
 
     // A single-label stage (self-service, ensure) leaves the rest of the store alone.
-    if labelFilter == nil { rollbackStoreUpkeep(prefs: prefs) }
+    if labelFilter == nil { rollbackStoreUpkeep(prefs: prefs, bandwidthLimit: bandwidthLimit) }
 }
 
 enum DownloadResult {

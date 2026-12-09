@@ -244,3 +244,125 @@ struct RollbackStoreDiskTests {
         try RollbackStore.purge(label: label)   // nothing there: no throw
     }
 }
+
+// MARK: - Seeding throttle and size cap
+
+struct RollbackSeedAndCapTests {
+
+    private func entry(_ version: String, bytes: Int64 = 100, captured: TimeInterval = 0) -> RollbackEntry {
+        RollbackEntry(version: version, file: "\(version)/App.dmg", type: "dmg", teamID: "ABCDE12345",
+                      sizeBytes: bytes, sha256: "x", capturedDate: Date(timeIntervalSince1970: captured), source: .applied)
+    }
+
+    private func manifest(_ versions: [(String, Int64, TimeInterval)], held: Bool = false) -> RollbackManifest {
+        var m = RollbackManifest()
+        for (v, b, t) in versions { m.recordForwardInstall(entry(v, bytes: b, captured: t)) }
+        if held { m.hold = RollbackHoldState(version: versions.first!.0, since: Date()) }
+        return m
+    }
+
+    @Test func capPreferenceDefaultsToNoLimit() {
+        #expect(Preferences(testPrefs: [:]).rollbackMaxCacheMB == 0)
+        #expect(Preferences(testPrefs: ["RollbackMaxCacheMB": -5]).rollbackMaxCacheMB == 0)
+        #expect(Preferences(testPrefs: ["RollbackMaxCacheMB": 2048]).rollbackMaxCacheMB == 2048)
+    }
+
+    @Test func aVersionMismatchWaitsForANewVersion() {
+        let now = Date()
+        let a = RollbackSeedAttempt(appNewVersion: "2.0", date: now.addingTimeInterval(-30 * 86400),
+                                    reason: "vendor serves 2.1", waitForNewVersion: true)
+        #expect(a.blocks(appNewVersion: "2.0", now: now))
+        #expect(!a.blocks(appNewVersion: "2.1", now: now))
+    }
+
+    @Test func aFailedDownloadIsRetriedAfterADay() {
+        let now = Date()
+        let recent = RollbackSeedAttempt(appNewVersion: "2.0", date: now.addingTimeInterval(-3600),
+                                         reason: "download failed", waitForNewVersion: false)
+        let old = RollbackSeedAttempt(appNewVersion: "2.0", date: now.addingTimeInterval(-25 * 3600),
+                                      reason: "download failed", waitForNewVersion: false)
+        #expect(recent.blocks(appNewVersion: "2.0", now: now))
+        #expect(!old.blocks(appNewVersion: "2.0", now: now))
+    }
+
+    @Test func aCaptureClearsTheSeedAttemptAndItsOwnCapMark() {
+        var m = manifest([("1.0", 100, 0), ("2.0", 100, 1)])
+        m.seedAttempt = RollbackSeedAttempt(appNewVersion: "2.0", date: Date(), reason: "x", waitForNewVersion: true)
+        m.evictedForCap = ["2.0", "1.0"]
+        m.recordForwardInstall(entry("2.0"))
+        #expect(m.seedAttempt == nil)
+        #expect(m.evictedForCap == ["1.0"])
+        #expect(m.wasEvictedForCap("1.0"))
+        #expect(!m.wasEvictedForCap("2.0"))
+        m.recordForwardInstall(entry("3.0"))       // 1.0 leaves both slots
+        #expect(m.evictedForCap == nil)
+    }
+
+    @Test func noPlanWithoutACapOrUnderIt() {
+        let ms = ["a": manifest([("1.0", 600, 0), ("2.0", 600, 1)])]
+        #expect(RollbackStore.evictionPlan(manifests: ms, latestVersions: ["a": "2.0"], capBytes: 0).isEmpty)
+        #expect(RollbackStore.evictionPlan(manifests: ms, latestVersions: ["a": "2.0"], capBytes: 1200).isEmpty)
+    }
+
+    @Test func downloadableCurrentsGoFirstLargestFirst() {
+        let ms = ["a": manifest([("1.0", 100, 0), ("2.0", 300, 1)]),
+                  "b": manifest([("1.0", 100, 0), ("2.0", 500, 1)]),
+                  "c": manifest([("1.0", 100, 0), ("2.0", 900, 1)])]       // c's latest is newer: not downloadable
+        let plan = RollbackStore.evictionPlan(manifests: ms, latestVersions: ["a": "2.0", "b": "2.0", "c": "3.0"],
+                                              capBytes: 1600)
+        #expect(plan.map(\.label) == ["b"])
+        #expect(plan.first?.version == "2.0")
+    }
+
+    @Test func thenPreviousVersionsOldestFirst() {
+        let ms = ["a": manifest([("1.0", 400, 50), ("2.0", 400, 60)]),
+                  "b": manifest([("1.0", 400, 10), ("2.0", 400, 70)])]
+        let plan = RollbackStore.evictionPlan(manifests: ms, latestVersions: [:], capBytes: 1200)
+        #expect(plan.map { "\($0.label) \($0.version)" } == ["b 1.0"])
+        let more = RollbackStore.evictionPlan(manifests: ms, latestVersions: [:], capBytes: 500)
+        #expect(more.map { "\($0.label) \($0.version)" } == ["b 1.0", "a 1.0"])
+    }
+
+    @Test func heldLabelsAreNeverEvicted() {
+        let ms = ["held": manifest([("1.0", 900, 0), ("2.0", 900, 1)], held: true),
+                  "free": manifest([("1.0", 100, 0), ("2.0", 100, 1)])]
+        let plan = RollbackStore.evictionPlan(manifests: ms, latestVersions: ["held": "2.0", "free": "2.0"],
+                                              capBytes: 500)
+        #expect(plan.allSatisfy { $0.label == "free" })
+        #expect(plan.count == 2)              // stops short: the held label alone is over the cap
+    }
+
+    @Test func evictDeletesTheInstallerAndKeepsTheSlot() throws {
+        let fm = FileManager.default
+        let label = "test-\(UUID().uuidString)"
+        defer { try? RollbackStore.purge(label: label) }
+        for v in ["1.0", "2.0"] {
+            let dir = AppConstants.patcherCacheFolderURL.appendingPathComponent(label)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent("App.dmg")
+            try Data(v.utf8).write(to: file)
+            try RollbackStore.capture(label: label, installer: file, version: v, type: "dmg",
+                                      teamID: "ABCDE12345", source: .applied)
+        }
+        try RollbackStore.evict(label: label, version: "1.0")
+
+        let m = try #require(RollbackStore.manifest(for: label))
+        #expect(m.previous == "1.0")
+        #expect(m.previousEntry == nil)
+        #expect(m.wasEvictedForCap("1.0"))
+        #expect(!fm.fileExists(atPath: RollbackStore.labelDirectory(for: label).appendingPathComponent("1.0").path))
+        #expect(m.rollbackTarget(installedVersion: "2.0") == nil)      // not rollback-ready any more
+    }
+
+    @Test func seedFailureCreatesAManifestWithNoEntries() throws {
+        let label = "test-\(UUID().uuidString)"
+        defer { try? RollbackStore.purge(label: label) }
+        let attempt = RollbackSeedAttempt(appNewVersion: "2.0", date: Date(timeIntervalSince1970: 0),
+                                          reason: "download failed", waitForNewVersion: false)
+        try RollbackStore.recordSeedFailure(label: label, attempt: attempt)
+        let m = try #require(RollbackStore.manifest(for: label))
+        #expect(m.seedAttempt == attempt)
+        #expect(m.entries.isEmpty)
+        #expect(try RollbackStore.pruneUnlisted(label: label).isEmpty)   // a bare manifest survives upkeep
+    }
+}
