@@ -47,6 +47,15 @@ struct PatcherScheduler {
             _ = runSubcommandStatus("remove", args: ["--scheduled"], quiet: true)
         }
 
+        // ── Rollback ──────────────────────────────────────────────────────────
+        // RollbackHold: a rollback is urgent and its installers are already on disk, so it
+        // runs every cycle after removal with no network, battery, metered or Focus gating.
+        // It also releases labels taken out of RollbackHold, so it keeps running while any
+        // label is still held.
+        if !prefs.rollbackHoldConfigured.isEmpty || !RollbackStore.heldLabels().isEmpty {
+            _ = runSubcommandStatus("rollback", args: ["--scheduled"], quiet: true)
+        }
+
         var state   = SchedulerState.load()
         let now     = Date()
         var dirty   = false

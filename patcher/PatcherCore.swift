@@ -235,6 +235,7 @@ func countPendingUpdates() -> Int {
 
     // Load staged labels so we don't double-count items already downloaded
     let stagedLabels = Set(StagedCache.entries().map(\.label))
+    let heldLabels = rollbackHeldLabels(prefs: prefs)
 
     return plists.filter { $0.pathExtension == "plist" }.filter { url in
         let label = url.deletingPathExtension().lastPathComponent
@@ -245,6 +246,7 @@ func countPendingUpdates() -> Int {
 
         guard !stagedLabels.contains(label) else { return false }
         guard !stageBroken.contains(label) else { return false }
+        guard !heldLabels.contains(label) else { return false }
 
         let appNewVersion = dict["appNewVersion"] as? String ?? ""
 
@@ -277,6 +279,7 @@ func countStageableUpdates() -> Int {
     let ignoreUnknown = prefs.ignoreUnknownVersionLabels
     let unknownThrottleDays = prefs.unknownVersionCheckIntervalDays
     let versionMismatchThrottleDays = prefs.versionMismatchThrottleDays
+    let heldLabels = rollbackHeldLabels(prefs: prefs)
 
     return plists.filter { $0.pathExtension == "plist" }.filter { url in
         let label = url.deletingPathExtension().lastPathComponent
@@ -287,6 +290,7 @@ func countStageableUpdates() -> Int {
         else { return false }
 
         guard !stageBroken.contains(label) else { return false }
+        guard !heldLabels.contains(label) else { return false }
 
         let appNewVersion   = dict["appNewVersion"] as? String ?? ""
         let downloadURLStr  = dict["downloadURL"]   as? String ?? ""
@@ -997,6 +1001,9 @@ enum UpdateStatus: String {
     case upToDate
     case wouldDowngrade
     case unknown
+    /// Rolled back and held at its installed version (RollbackHold): a newer version
+    /// exists but is not staged, applied or counted as pending until the label is released.
+    case held
 }
 
 struct FoundInstall {
@@ -1318,8 +1325,18 @@ func processScriptData(_ jsonDict: [String: Any], forceInstall: Bool = false, by
             }
         }
 
+        // Rolled back and still at the held version: the newer version is recorded (so
+        // reports can show it) but not pending.
+        if updateStatus == .updateRequired,
+           let hold = RollbackStore.manifest(for: label)?.hold, hold.version == installedVersion {
+            Logger.log("⏸️ Held at \(installedVersion) by RollbackHold — latest is \(appNewVersion)")
+            updateStatus = .held
+        }
+
         var delayEligibleDate: Date? = nil
         switch updateStatus {
+        case .held:
+            break
         case .updateRequired:
             Logger.log("⬆️ Update required: \(installedVersion) → \(appNewVersion)")
             recordUpdateFoundIfNeeded(label: label, installedVersion: installedVersion, availableVersion: appNewVersion, date: Date())
@@ -1756,13 +1773,28 @@ func daysSinceMonthlyPatchDay(prefs: Preferences, now: Date = Date()) -> Int {
     return max(0, cal.dateComponents([.day], from: targetDate, to: now).day ?? 0)
 }
 
-func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, daysPending: Int? = nil, userInitiated: Bool = false, silentApply: Bool = false, bypassIgnoreHomeFolder: Bool = false) {
+/// A rollback for applyUpdates' rollback mode: the version the installer cloned into the
+/// label's cache folder holds, and its type (a bundle archive is a zip whatever the
+/// label's type).
+struct RollbackInstall: Equatable {
+    let version: String
+    let type: String
+}
+
+/// Installs staged updates. With `rollback` (from the rollback pass), it installs only
+/// those labels' cloned rollback installers, as at the hard deadline: no deferral prompt
+/// or per-app deferrals, running apps are asked to quit with a countdown and then quit,
+/// and nothing counts as a deferral or touches the forward-update failure counts.
+func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, daysPending: Int? = nil, userInitiated: Bool = false, silentApply: Bool = false, bypassIgnoreHomeFolder: Bool = false, rollback: [String: RollbackInstall]? = nil) {
     let applyStart = Date()
     let iso = ISO8601DateFormatter()
-    Logger.log("🔧 Apply\(silentApply ? " (silent)" : "") started at \(iso.string(from: applyStart))")
+    let rollbackMode = rollback != nil
+    Logger.log("🔧 Apply\(silentApply ? " (silent)" : "")\(rollbackMode ? " (rollback)" : "") started at \(iso.string(from: applyStart))")
     detachStalePatcherMounts()
 
     let prefs = Preferences()
+    // Labels in RollbackHold, or rolled back and held, are left to the rollback pass.
+    let heldLabels: Set<String> = rollbackMode ? [] : rollbackHeldLabels(prefs: prefs)
 
     let applyBrokenState = loadApplyBrokenState()
     var applyFailedAttempts = applyBrokenState.failedAttempts
@@ -1794,8 +1826,14 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
     if bypassIgnoreHomeFolder && prefs.ignoreAppsInHomeFolder {
         Logger.log("⚡ IgnoreAppsInHomeFolder bypassed — user-space copy will be converted to /Applications")
     }
-    let blockingAction = BlockingProcessAction(rawValue: prefs.blockingProcessAction)
-    let hardDeadlineReached = prefs.deadlineDaysHard > 0 && effectiveDaysPending >= prefs.deadlineDaysHard
+    var blockingAction = BlockingProcessAction(rawValue: prefs.blockingProcessAction)
+    // A rollback can't wait: apps that would be skipped (defer) or only notified are asked
+    // to quit with a countdown instead, as at the hard deadline.
+    if rollbackMode, blockingAction == .defer_ || blockingAction == .notify {
+        blockingAction = .prompt
+    }
+    let hardDeadlineReached = rollbackMode
+        || (prefs.deadlineDaysHard > 0 && effectiveDaysPending >= prefs.deadlineDaysHard)
     let countdownSeconds = prefs.blockingProcessCountdownSeconds
 
     // Apps the user deferred on their own stay out of the apply until their deferral ends,
@@ -1823,6 +1861,15 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
         if let labelFilter {
             labelDirs = labelDirs.filter { $0.lastPathComponent == labelFilter }
         }
+        if let rollback {
+            labelDirs = labelDirs.filter { rollback[$0.lastPathComponent] != nil }
+        } else if !heldLabels.isEmpty {
+            let held = labelDirs.map(\.lastPathComponent).filter { heldLabels.contains($0) }
+            if !held.isEmpty {
+                Logger.log("⏸️ Apply: held by RollbackHold, not updated — \(held.joined(separator: ", "))")
+            }
+            labelDirs.removeAll { heldLabels.contains($0.lastPathComponent) }
+        }
 
         // ── Pre-scan: build the dialog item list before starting installs ──────────
         // The apply window needs the full list at launch time.
@@ -1845,7 +1892,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                     displayName = n
                 }
                 installedVersion = plist["installedVersion"] as? String
-                newVersion       = plist["appNewVersion"] as? String
+                newVersion       = rollback?[lbl]?.version ?? plist["appNewVersion"] as? String
 
                 // Determine blocking processes (same rules applied at apply time):
                 //   ["NONE"]  → nothing blocks
@@ -1888,7 +1935,18 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
         }
 
         // ── Deferral gate + progress dialog ────────────────────────────────────
-        if !suppressDialog, !silentApply, !dialogItems.isEmpty, prefs.applyNotificationsEnabled,
+        if rollbackMode {
+            // Always the window, even in notification mode: a rollback is announced up
+            // front and can't be put off. Nobody logged in: no window, installs silently.
+            if !dialogItems.isEmpty, let controller = Presenters.makeApplyWindow() {
+                if isConsoleScreenLocked {
+                    Logger.log("🔒 Rollback: screen is locked — no prompt; open apps are asked to quit with a countdown")
+                } else {
+                    controller.showRollbackPrompt(items: dialogItems, prefs: prefs)
+                }
+                dialog = controller
+            }
+        } else if !suppressDialog, !silentApply, !dialogItems.isEmpty, prefs.applyNotificationsEnabled,
            let presenter = NotificationApplyPresenter.makeIfAvailable() {
             // Notification mode has no up-front deferral prompt: apps that aren't running are
             // installed straight away, and each running app gets its own Quit & Update prompt.
@@ -2006,14 +2064,14 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                 continue
             }
 
-            guard let type = plist["type"] as? String, !type.isEmpty else {
+            guard let type = rollback?[label]?.type ?? plist["type"] as? String, !type.isEmpty else {
                 Logger.log("⚠️ \(label) — missing type in discovered plist, skipping")
                 dialog?.setSkipped(item: dialogItem, reason: .noType)
                 skippedCount += 1
                 continue
             }
 
-            let appNewVersion         = plist["appNewVersion"] as? String ?? ""
+            let appNewVersion         = rollback?[label]?.version ?? plist["appNewVersion"] as? String ?? ""
             let priorInstalledVersion = plist["installedVersion"] as? String ?? ""
             let appName               = plist["appName"] as? String
             let name                  = plist["name"] as? String
@@ -2193,8 +2251,9 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                     countdownSeconds:   countdownSeconds,
                     deferIfScreenLocks: !hardDeadlineReached
                 ) ?? {
-                    // No dialog: apply the action silently
-                    switch blockingAction {
+                    // No dialog: apply the action silently. A rollback with nobody to ask
+                    // quits the app, as a timed-out prompt would.
+                    switch rollbackMode ? .kill : blockingAction {
                     case .kill:
                         let p = Process()
                         p.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
@@ -2300,8 +2359,10 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                 } else {
                     targets  = resolvedTargets
                     toDelete = resolvedToDelete
-                    archiveOutgoingBundleForRollback(label: label, plist: plist, foundInstalls: foundInstalls,
-                                                     newVersion: appNewVersion, prefs: prefs)
+                    if !rollbackMode {
+                        archiveOutgoingBundleForRollback(label: label, plist: plist, foundInstalls: foundInstalls,
+                                                         newVersion: appNewVersion, prefs: prefs)
+                    }
                 }
 
                 success = installAppFromStagedFile(
@@ -2321,7 +2382,19 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
 
             if let previousProgress { LiveProgress.pop(restoring: previousProgress) }
 
-            if success {
+            if success, rollbackMode {
+                try? fileManager.removeItem(at: stagedFileURL)   // the clone; the store keeps its copy
+                finishRollback(label: label, fromVersion: priorInstalledVersion, toVersion: appNewVersion)
+                dialog?.setSuccess(item: dialogItem, toVersion: appNewVersion)
+                appliedCount += 1
+                if shouldRelaunchBlockedApp, let uid = dialog?.promptUID ?? consoleUserUID {
+                    relaunchApp(foundInstalls: foundInstalls, uid: uid)
+                }
+            } else if rollbackMode {
+                dialog?.setFailed(item: dialogItem)
+                failedCount += 1
+                noteRollbackFailure(label: label, version: appNewVersion, threshold: applyFailThreshold)
+            } else if success {
                 // When appNewVersion was unknown at staging time (e.g. pkgInDmg version inspection
                 // is unsupported), read the actual version that is now on disk so history and the
                 // discovered plist reflect the real installed version.
@@ -2427,6 +2500,9 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
         // This keeps the deadline counter accurate even when the user didn't see the prompt.
         // Silent apply skips are intentionally excluded — they are background opportunistic
         // installs and should not advance the deadline counter.
+        // A rollback leaves deferrals, the deadline counters and the apply statistics alone.
+        if rollbackMode { return }
+
         if blockedSkipOccurred, !silentApply {
             var deferralState = DeferralState.load()
             deferralState.recordBlockingProcessSkip()
@@ -3085,8 +3161,11 @@ func enforceRollbackCap(prefs: Preferences) {
     let capBytes = Int64(capMB) * 1_048_576
     var manifests: [String: RollbackManifest] = [:]
     var latest: [String: String] = [:]
+    let holdList = Set(prefs.rollbackHoldConfigured)
     for label in RollbackStore.labels() {
-        guard let m = RollbackStore.manifest(for: label) else { continue }
+        guard var m = RollbackStore.manifest(for: label) else { continue }
+        // About to be rolled back: protect its installers as if already held.
+        if m.hold == nil, holdList.contains(label) { m.hold = RollbackHoldState(version: "", since: Date()) }
         manifests[label] = m
         if let v = discoveredPlist(for: label)?["appNewVersion"] as? String, !v.isEmpty { latest[label] = v }
     }
@@ -3308,6 +3387,224 @@ private func pruneRollbackStore(prefs: Preferences) {
 /// Writes the post-install metadata.json, recording installedTimestamp and preserving any
 /// unknownVersionCheckCount. Removes the staged-file keys (appNewVersion, downloadURL,
 /// stagedTimestamp) so the stage deduplication check does not falsely match on the next run.
+// MARK: - Rollback pass (RollbackHold)
+
+/// Labels stage and apply leave alone: listed in RollbackHold (the rollback pass rolls
+/// them back), or rolled back and held until the pass releases them.
+func rollbackHeldLabels(prefs: Preferences) -> Set<String> {
+    Set(prefs.rollbackHoldConfigured).union(RollbackStore.heldLabels())
+}
+
+/// What the rollback pass last logged for each label, so a scheduled pass (every cycle)
+/// logs a condition once when it appears and stays quiet while it lasts.
+private struct RollbackPassNotes {
+    private static let url = AppConstants.patcherConfigFolderURL.appendingPathComponent("rollback_pass.json")
+    let showAll: Bool
+    private let last: [String: String]
+    private var seen: [String: String] = [:]
+
+    init(showAll: Bool) {
+        self.showAll = showAll
+        last = (try? Data(contentsOf: Self.url))
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+    }
+
+    /// Logs `message` for `label` when it is new (or every time when run by hand).
+    mutating func note(_ label: String, _ message: String) {
+        seen[label] = message
+        if showAll || last[label] != message { Logger.log(message) } else { Logger.verbose(message) }
+    }
+
+    /// Keeps only what was noted this pass.
+    func save() {
+        guard seen != last else { return }
+        if seen.isEmpty {
+            try? FileManager.default.removeItem(at: Self.url)
+        } else if let data = try? JSONEncoder().encode(seen) {
+            try? data.write(to: Self.url, options: .atomic)
+        }
+    }
+}
+
+/// The rollback pass (`patcher rollback`). The scheduler runs it every cycle, after the
+/// removal pass, while RollbackHold lists a label or any label is held. The installers are
+/// already on disk, so it isn't gated by network, battery, metered network or Focus.
+///
+/// - A label taken out of RollbackHold is released: its hold is cleared and it goes back
+///   to normal patching.
+/// - Each label in RollbackHold that isn't rolled back yet (or moved off its held version)
+///   has its kept installer checked and cloned into its cache folder, and all of them are
+///   installed in one apply in rollback mode.
+func runRollbackPass(showAll: Bool) {
+    let prefs = Preferences()
+    let holdList = prefs.rollbackHoldConfigured
+    let holdSet = Set(holdList)
+    var notes = RollbackPassNotes(showAll: showAll)
+    defer { notes.save() }
+
+    for label in RollbackStore.labels() where !holdSet.contains(label) {
+        guard let m = RollbackStore.manifest(for: label), m.hold != nil || m.rollbackAttempt != nil else { continue }
+        releaseRollbackHold(label: label)
+    }
+
+    let removal = Set(prefs.removalLabelsExcludedFromPatching)
+    var installs: [String: RollbackInstall] = [:]
+    for label in holdList {
+        if removal.contains(label) {
+            notes.note(label, "⏭️ Rollback: \(label) is in RemovalLabels — removed, not rolled back")
+            continue
+        }
+        guard prefs.isRollbackEnrolled(label) else {
+            notes.note(label, "⚠️ Rollback: \(label) is in RollbackHold but not enrolled in RollbackLabels — can't roll back")
+            continue
+        }
+        guard let plist = discoveredPlist(for: label) else {
+            notes.note(label, "⚠️ Rollback: \(label) is in RollbackHold but isn't installed (no discovered app) — nothing to roll back")
+            continue
+        }
+        if let problem = rollbackProblem(plist) {
+            notes.note(label, "⚠️ Rollback: \(label) can't be rolled back — \(problem)")
+            continue
+        }
+        let installed = plist["installedVersion"] as? String ?? ""
+        guard !installed.isEmpty else {
+            notes.note(label, "⚠️ Rollback: \(label) has no known installed version — not rolled back")
+            continue
+        }
+        guard let manifest = RollbackStore.manifest(for: label) else {
+            notes.note(label, "⚠️ Rollback: \(label) is not rollback-ready — no installer is kept")
+            continue
+        }
+
+        switch manifest.rollbackDecision(installedVersion: installed) {
+        case .holding:
+            notes.note(label, "⏸️ Rollback: \(label) is held at \(installed)")
+        case .alreadyAtPrevious(let version):
+            do {
+                try RollbackStore.setHold(label: label, version: version)
+                markHeld(label: label)
+                notes.note(label, "⏸️ Rollback: \(label) is already at previous version \(version) — held there")
+            } catch {
+                notes.note(label, "⚠️ Rollback: could not record the hold for \(label): \(error.localizedDescription)")
+            }
+        case .gaveUp(let version, let failures):
+            notes.note(label, "🚫 Rollback: \(label) → \(version) failed \(failures) time(s) — not retried until \(label) is taken out of RollbackHold")
+        case .notReady(let why):
+            notes.note(label, "⚠️ Rollback: \(label) is not rollback-ready — \(why)")
+        case .rollBack(let entry, let drift):
+            if drift {
+                // Every time, not once: the app's own updater is fighting the hold.
+                Logger.log("⚠️ Rollback: \(label) changed to \(installed) while held at \(entry.version) — its own updater is probably still on; rolling back again")
+            }
+            guard prepareRollbackInstall(label: label, entry: entry, plist: plist) else {
+                notes.note(label, "⚠️ Rollback: \(label) → \(entry.version) not started (see above)")
+                continue
+            }
+            notes.note(label, "↩️ Rollback: \(label) \(installed) → \(entry.version)")
+            installs[label] = RollbackInstall(version: entry.version, type: entry.type)
+        }
+    }
+
+    guard !installs.isEmpty else { return }
+    applyUpdates(rollback: installs)
+    // A clone left behind by a skip or failure is removed; the next pass clones again.
+    for label in installs.keys { removeStagedInstallFileIfPresent(label: label) }
+}
+
+/// Checks a kept installer (checksum and Team ID) and clones it into the label's cache
+/// folder for apply, discarding any forward update staged there so it can't be applied
+/// over the rollback. A file that fails a check is deleted from the store. True when the
+/// clone is in place.
+private func prepareRollbackInstall(label: String, entry: RollbackEntry, plist: [String: Any]) -> Bool {
+    let fm = FileManager.default
+    let source = RollbackStore.fileURL(of: entry, label: label)
+    func drop(_ why: String) -> Bool {
+        Logger.log("❌ Rollback: the kept \(label) v\(entry.version) installer \(why) — deleted from the store")
+        try? RollbackStore.removeEntry(label: label, version: entry.version)
+        return false
+    }
+    guard fm.fileExists(atPath: source.path) else { return drop("is missing") }
+    guard (try? RollbackStore.sha256(of: source)) == entry.sha256 else { return drop("failed its checksum") }
+    let teamID = entry.teamID.isEmpty ? (plist["expectedTeamID"] as? String ?? "") : entry.teamID
+    if !teamID.isEmpty,
+       !verifyTeamID(downloadedFilePath: source.path, type: entry.type, expectedTeamID: teamID, label: label) {
+        return drop("failed its Team ID check (expected \(teamID))")
+    }
+
+    removeStagedInstallFileIfPresent(label: label)
+    let cacheDir = AppConstants.patcherCacheFolderURL.appendingPathComponent(label)
+    let clone = cacheDir.appendingPathComponent(source.lastPathComponent)
+    do {
+        try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        if fm.fileExists(atPath: clone.path) { try fm.removeItem(at: clone) }
+        try fm.copyItem(at: source, to: clone)   // an APFS clone: no extra space
+        return true
+    } catch {
+        Logger.log("❌ Rollback: could not stage the \(label) v\(entry.version) installer: \(error.localizedDescription)")
+        return false
+    }
+}
+
+/// Sets a held label's discovered status to `held`, so it drops out of pending counts
+/// before the next check.
+private func markHeld(label: String) {
+    guard let plist = discoveredPlist(for: label),
+          plist["updateStatus"] as? String == UpdateStatus.updateRequired.rawValue else { return }
+    updateDiscoveredPlist(label: label, updates: ["updateStatus": UpdateStatus.held.rawValue])
+}
+
+/// After a successful rollback install: records the hold and the version now on disk.
+private func finishRollback(label: String, fromVersion: String, toVersion: String) {
+    let latest = discoveredPlist(for: label)?["appNewVersion"] as? String ?? ""
+    let status: UpdateStatus = latest.compare(toVersion, options: .numeric) == .orderedDescending ? .held : .upToDate
+    updateDiscoveredPlist(label: label, updates: ["installedVersion": toVersion, "updateStatus": status.rawValue])
+    do {
+        try RollbackStore.setHold(label: label, version: toVersion)
+    } catch {
+        Logger.log("⚠️ Rollback: could not record the hold for \(label): \(error.localizedDescription)")
+    }
+    Logger.log("✅ Rolled back \(label) \(fromVersion) → \(toVersion); held until it is taken out of RollbackHold")
+}
+
+/// After a failed rollback install: counts it, and gives up at the apply-failure threshold.
+private func noteRollbackFailure(label: String, version: String, threshold: Int) {
+    do {
+        let attempt = try RollbackStore.recordRollbackFailure(label: label, version: version, threshold: threshold)
+        if attempt.gaveUp {
+            Logger.log("🚫 Rollback: \(label) → \(version) failed \(attempt.failures) time(s) — giving up until \(label) is taken out of RollbackHold")
+        } else {
+            Logger.log("❌ Rollback: \(label) → \(version) failed (\(attempt.failures)/\(max(threshold, 1))) — retrying next cycle")
+        }
+    } catch {
+        Logger.log("⚠️ Rollback: could not record the failed rollback of \(label): \(error.localizedDescription)")
+    }
+}
+
+/// A label taken out of RollbackHold: clears its hold (and any failed attempts) and puts
+/// it back in line for normal patching without waiting for the next check. The newer
+/// version is downloaded and installed like any update, with deferrals and deadlines.
+private func releaseRollbackHold(label: String) {
+    let hold: RollbackHoldState?
+    do {
+        hold = try RollbackStore.clearHold(label: label)
+    } catch {
+        Logger.log("⚠️ Rollback: could not release \(label): \(error.localizedDescription)")
+        return
+    }
+    guard let hold else {
+        Logger.log("ℹ️ Rollback: \(label) left RollbackHold — failed rollback attempts cleared")
+        return
+    }
+    Logger.log("▶️ Rollback: \(label) released from \(hold.version) — back to normal patching")
+    guard let plist = discoveredPlist(for: label),
+          plist["updateStatus"] as? String == UpdateStatus.held.rawValue else { return }
+    let installed = plist["installedVersion"] as? String ?? ""
+    let latest = plist["appNewVersion"] as? String ?? ""
+    let status: UpdateStatus = latest.isEmpty ? .unknown
+        : latest.compare(installed, options: .numeric) == .orderedDescending ? .updateRequired : .upToDate
+    updateDiscoveredPlist(label: label, updates: ["updateStatus": status.rawValue])
+}
+
 private func appendCacheInstallTimestamp(label: String, timestamp: String, labelCacheURL: URL) {
     let metadataURL = labelCacheURL.appendingPathComponent("metadata.json")
     var metadata: [String: Any] = [:]
@@ -3409,8 +3706,18 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
         let stageTotal: Int = onDownloadStart != nil ? countStageableUpdates() : 0
         var stagingCount = 0
 
+        let heldLabels = rollbackHeldLabels(prefs: prefs)
+
         for plistURL in plistFiles {
             let label = plistURL.deletingPathExtension().lastPathComponent
+
+            // RollbackHold: the rollback pass owns this label until it is released.
+            if heldLabels.contains(label) {
+                Logger.log("--------------------------------------------------")
+                Logger.log("⏸️ Skipping \(label) — held by RollbackHold")
+                skippedCount += 1
+                continue
+            }
 
             // Skip stage-broken labels
             if stageBrokenAutoSkip.contains(label) {

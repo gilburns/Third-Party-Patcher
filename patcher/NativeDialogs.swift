@@ -483,6 +483,62 @@ final class NativeApplyWindow: ApplyPresenter, DeferralPresenter {
         return .timedOutDeferred(minutes: defaultMins)
     }
 
+    /// The rollback prompt: the apply window in its choosing phase with no checkboxes,
+    /// menu or Defer button. The countdown runs from DeferralCountdownSeconds, as at the
+    /// hard deadline. Roll Back Now keeps the window, and `launchProgressDialog` turns it
+    /// into the progress window.
+    func showRollbackPrompt(items: [ApplyItem], prefs: Preferences) {
+        let seconds = max(prefs.deferralCountdownSeconds, 1)
+        size = resolvedSize(prefs)
+
+        var paragraphs: [DialogText] = [.sentences([.rollingBack(count: items.count), .rollbackCantBeDeferred])]
+        if !prefs.rollbackMessage.isEmpty { paragraphs.append(.verbatim(prefs.rollbackMessage)) }
+
+        DialogSessionStore.removeAll(kinds: [.applyList, .applyCompact])
+        var session = DialogSessionWriter.makeSession(
+            kind: .applyList, uid: uid, prefs: prefs, position: prefs.dialogScreenPosition,
+            title: .verbatim(prefs.appTitle), message: .paragraphs(paragraphs), total: items.count)
+        applyLargeWindowOptions(to: &session, prefs: prefs)
+        session.phase     = .choosing
+        session.sidePanel = .rollbackPanel
+        session.items = items.map { item in
+            var row = Self.row(item)
+            row.status       = item.isBlocked ? .blocked : .ready
+            row.statusDetail = item.isBlocked ? .openWillAskToQuit : .ready
+            return row
+        }
+        session.button = DialogSession.Button(.rollBackNow, enabled: true)
+
+        let writer = DialogSessionWriter(session: session)
+        self.writer = writer
+        let id = session.id
+        DialogSessionStore.removeResponses(id: id)
+        defer { DialogSessionStore.removeResponses(id: id) }
+        Logger.log("ℹ️ Rollback: window opened (\(items.count) item\(items.count == 1 ? "" : "s"), \(seconds)s)")
+
+        guard waitForDisplay(id: id) else {
+            Logger.log("⚠️ Rollback: window was not shown within \(Int(NativeBlockingPrompt.displayTimeout))s — proceeding")
+            return
+        }
+        let ends = Date().addingTimeInterval(TimeInterval(seconds))
+        writer.update { $0.countdown = DialogSession.Countdown(ends: ends, seconds: seconds) }
+
+        while Date() < ends, !shutdownRequested {
+            if DialogSessionStore.takeResponseValue(id: id, .primary) != nil {
+                Logger.log("ℹ️ Rollback: user chose Roll Back Now")
+                return
+            }
+            if DialogSessionStore.takeResponse(id: id, .dismissed) {
+                writer.close()
+                self.writer = nil
+                Logger.log("ℹ️ Rollback: window dismissed — proceeding")
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        Logger.log("ℹ️ Rollback: countdown ended — proceeding")
+    }
+
     /// Waits for PatcherNotifier to report the window on screen.
     private func waitForDisplay(id: String) -> Bool {
         let deadline = Date().addingTimeInterval(NativeBlockingPrompt.displayTimeout)

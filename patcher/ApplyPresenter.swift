@@ -51,6 +51,12 @@ protocol DeferralPresenter {
         allowedDeferralMinutes: [Int],
         prefs:                  Preferences
     ) -> DeferralPromptResult
+
+    /// The rollback announcement (RollbackHold): the apps being rolled back, the admin's
+    /// RollbackMessage, a countdown and a single button. Nothing can be deferred. Returns
+    /// when the user clicks the button, closes the window, or the countdown ends; the
+    /// rollback then proceeds either way.
+    func showRollbackPrompt(items: [ApplyItem], prefs: Preferences)
 }
 
 /// A window-based presenter handles both the deferral prompt and the apply phase.

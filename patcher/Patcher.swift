@@ -13,7 +13,7 @@ struct Patcher: ParsableCommand {
         commandName: "patcher",
         abstract: "Scans and patches macOS applications using Installomator.",
         version: AppConstants.patcherVersion,
-        subcommands: [Scan.self, Check.self, LightScan.self, Remove.self, RetryRateLimited.self, Stage.self, StageOnDemand.self, Apply.self, ApplyQuiet.self, EnsureTool.self, ResetHistory.self, ResetBrokenState.self, ResetLabel.self, ResetRollback.self, RepairPermissions.self, CleanLogs.self, SendReport.self, TestWebhook.self, SyncMetadata.self, DialogDemo.self, SelfUpdateCommand.self, SelfUpdateApplyCommand.self],
+        subcommands: [Scan.self, Check.self, LightScan.self, Remove.self, RollbackCommand.self, RetryRateLimited.self, Stage.self, StageOnDemand.self, Apply.self, ApplyQuiet.self, EnsureTool.self, ResetHistory.self, ResetBrokenState.self, ResetLabel.self, ResetRollback.self, RepairPermissions.self, CleanLogs.self, SendReport.self, TestWebhook.self, SyncMetadata.self, DialogDemo.self, SelfUpdateCommand.self, SelfUpdateApplyCommand.self],
 //        defaultSubcommand: Scan.self
     )
 }
@@ -226,6 +226,31 @@ extension Patcher {
             setupApplicationSupportFolders(quiet: true)
 
             runRemovalPass(labelFilter: label, dryRun: dryRun, showAll: !scheduled)
+        }
+    }
+}
+
+extension Patcher {
+    struct RollbackCommand: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "rollback",
+            abstract: "Roll back the apps of labels listed in RollbackHold to their previous version, and release labels taken out of it."
+        )
+
+        @Flag(name: .long, help: .hidden)
+        var scheduled: Bool = false
+
+        func run() throws {
+            // The scheduler runs this every cycle with --scheduled while anything is held:
+            // quiet in the log unless something changed. Run by hand, every finding is shown.
+            Logger.verbose("Patcher Version: \(AppConstants.patcherVersion)")
+            Logger.verbose("Process ID: \(AppConstants.currentPid)")
+            configureLogging()
+            setupApplicationSupportFolders(quiet: true)
+
+            runRollbackPass(showAll: !scheduled)
+            detachStalePatcherMounts()
+            try? FileManager.default.removeItem(at: AppConstants.patcherTempFolderURL)
         }
     }
 }

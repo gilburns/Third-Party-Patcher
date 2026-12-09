@@ -226,6 +226,8 @@ During a profile replacement, the system updates payloads with the same 'Payload
 				<key>Rollback</key>
 				<array>
 					<string>RollbackLabels</string>
+					<string>RollbackHold</string>
+					<string>RollbackMessage</string>
 					<string>RollbackMaxCacheMB</string>
 				</array>
 				<key>Scheduling</key>
@@ -1333,7 +1335,7 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<key>pfm_app_min</key>
 			<string>2.0.0</string>
 			<key>pfm_description</key>
-			<string>Space-separated list of labels whose installers are kept so the app can be rolled back to its previous version. Patcher keeps the installer of the version it last installed and of the version before it. Supports wildcards, for example "microsoft*", and the tokens "@required" and "@optional" for every label in Required Labels or Optional Labels. Only labels that install an app by copying it (dmg, zip, tbz, appInDmgInZip) are kept: pkg types and labels using CLIInstaller or updateTool are skipped. Each kept installer uses disk space, so enrol only the apps you would need to roll back. When a label is enrolled while up to date, Patcher downloads its installed version once so the next update leaves a version to roll back to; when that isn't possible, it archives the outgoing app just before the next update.</string>
+			<string>Space-separated list of labels whose installers are kept so the app can be rolled back to its previous version. Patcher keeps the installer of the version it last installed and of the version before it. Supports wildcards, for example "microsoft*", and the tokens "@required" and "@optional" for every label in Required Labels or Optional Labels. A bare "*" stands for both lists together. Only labels that install an app by copying it (dmg, zip, tbz, appInDmgInZip) are kept: pkg types and labels using CLIInstaller or updateTool are skipped. Each kept installer uses disk space, so enrol only the apps you would need to roll back. When a label is enrolled while up to date, Patcher downloads its installed version once so the next update leaves a version to roll back to; when that isn't possible, it archives the outgoing app just before the next update.</string>
 			<key>pfm_documentation_url</key>
 			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Rollback</string>
 			<key>pfm_name</key>
@@ -1344,6 +1346,38 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<string>string</string>
 			<key>pfm_value_placeholder</key>
 			<string>googlechrome zoom</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_description</key>
+			<string>Space-separated list of label names to roll back to their previous version and hold there. Does not support wildcards. On the next scheduler cycle, each listed app is reinstalled from its kept installer at once, with no deferral: open apps are asked to quit with a countdown and then quit. Announce a rollback to users first, and test the older version, since it may not open data saved by the newer one. A held app is not updated until its label is taken out of this list; it then goes back to normal patching. The label must be in Rollback Labels with a previous version kept. A held app that updates itself is rolled back again on the next cycle, so turn off its built-in updater.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Rollback</string>
+			<key>pfm_name</key>
+			<string>RollbackHold</string>
+			<key>pfm_title</key>
+			<string>Rollback Hold</string>
+			<key>pfm_type</key>
+			<string>string</string>
+			<key>pfm_value_placeholder</key>
+			<string>zoom</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_description</key>
+			<string>Your own text for the rollback prompt, shown below the standard message, such as why the apps are being rolled back. Shown as-is; not translated.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Rollback</string>
+			<key>pfm_name</key>
+			<string>RollbackMessage</string>
+			<key>pfm_title</key>
+			<string>Rollback Message</string>
+			<key>pfm_type</key>
+			<string>string</string>
+			<key>pfm_value_placeholder</key>
+			<string>Zoom 6.2 crashes when sharing a screen, so it is going back to 6.1 until a fix is released.</string>
 		</dict>
 		<dict>
 			<key>pfm_app_min</key>
