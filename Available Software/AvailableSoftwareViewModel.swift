@@ -97,7 +97,7 @@ final class AvailableSoftwareViewModel: ObservableObject {
     struct ManagedApp: Identifiable {
         let id: String          // Installomator label
         let displayName: String
-        let updateStatus: String    // "upToDate" | "updateRequired" | "userSpace" | "unknown"
+        let updateStatus: String    // "upToDate" | "updateRequired" | "held" | "userSpace" | "unknown"
         let iconURL: URL?
         let installPaths: [String]  // all paths from foundInstalls
         let publisher: String?

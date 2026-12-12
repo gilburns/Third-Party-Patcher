@@ -45,6 +45,10 @@ struct MenuStatusView: View {
                     Divider()
                     pendingDownloadsSection
                 }
+                if !vm.heldApps.isEmpty {
+                    Divider()
+                    heldSection
+                }
                 
                 deadlineSection
                 
@@ -557,6 +561,44 @@ struct MenuStatusView: View {
                 .revealOnModifierClick(
                     app: { revealInFinder(patch.installPaths) },
                     cache: { openCacheFolder(patch.id) }
+                )
+            }
+        }
+    }
+
+    // MARK: - Held by IT
+
+    private var heldSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                MenuSectionHeader("Held by Your IT Team")
+                Spacer()
+                Text("Count: \(vm.heldApps.count)")
+                    .font(.caption2)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.tertiary)
+                    .padding(.bottom, 2)
+            }
+            ForEach(vm.heldApps) { app in
+                HStack(spacing: 6) {
+                    Image(systemName: "pause.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.indigo)
+                    Text(app.displayName)
+                        .font(.subheadline)
+                    Spacer()
+                    if !app.version.isEmpty {
+                        Text(app.version)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .help(Text("Your IT team is keeping this app at this version. It won't be updated until they release it.",
+                           comment: "Tooltip on an app in the Held by Your IT Team list of the menu bar window."))
+                .revealOnModifierClick(
+                    app: { revealInFinder(app.installPaths) },
+                    cache: { openCacheFolder(app.id) }
                 )
             }
         }

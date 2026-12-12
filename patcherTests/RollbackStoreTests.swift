@@ -511,3 +511,70 @@ struct RollbackDialogTextTests {
         #expect(DialogText.rollbackPanel.text.hasPrefix("**Why a rollback?**\n"))
     }
 }
+
+// MARK: - Release re-apply (requires PATCHER_DATA_DIR)
+
+struct RollbackReleaseTests {
+
+    private let fm = FileManager.default
+
+    /// A label with 1.0 (previous) and 2.0 (current) kept, no Team ID so the check is skipped.
+    private func keptLabel() throws -> String {
+        let label = "test-\(UUID().uuidString)"
+        let dir = AppConstants.patcherCacheFolderURL.appendingPathComponent(label)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        for version in ["1.0", "2.0"] {
+            let url = dir.appendingPathComponent("App.dmg")
+            try Data("v\(version)".utf8).write(to: url)
+            try RollbackStore.capture(label: label, installer: url, version: version, type: "dmg",
+                                      teamID: "", source: .applied)
+        }
+        return label
+    }
+
+    private func cleanUp(_ label: String) {
+        try? RollbackStore.purge(label: label)
+        try? fm.removeItem(at: StagedCache.labelDirectory(for: label))
+    }
+
+    private func plist(latest: String, type: String = "dmg", status: String = "updateRequired") -> [String: Any] {
+        ["appNewVersion": latest, "downloadURL": "https://example.com/App-\(latest).dmg",
+         "type": type, "updateStatus": status, "installedVersion": "1.0"]
+    }
+
+    @Test func latestIsTheKeptVersionSoItIsStagedWithoutADownload() throws {
+        let label = try keptLabel()
+        defer { cleanUp(label) }
+
+        restageKeptVersionOnRelease(label: label, plist: plist(latest: "2.0"))
+
+        #expect(StagedCache.isStaged(label: label, appNewVersion: "2.0",
+                                     downloadURL: "https://example.com/App-2.0.dmg"))
+        let staged = try #require(StagedCache.entry(for: label))
+        #expect(try String(contentsOf: staged.file, encoding: .utf8) == "v2.0")
+        // Cloned, not moved: the store still keeps 2.0.
+        let entry = try #require(RollbackStore.manifest(for: label)?.currentEntry)
+        #expect(fm.fileExists(atPath: RollbackStore.fileURL(of: entry, label: label).path))
+    }
+
+    @Test func aNewerLatestIsLeftForStage() throws {
+        let label = try keptLabel()
+        defer { cleanUp(label) }
+        restageKeptVersionOnRelease(label: label, plist: plist(latest: "3.0"))
+        #expect(StagedCache.entry(for: label) == nil)
+    }
+
+    @Test func aKeptFileOfAnotherTypeIsNotStaged() throws {
+        let label = try keptLabel()
+        defer { cleanUp(label) }
+        restageKeptVersionOnRelease(label: label, plist: plist(latest: "2.0", type: "zip"))
+        #expect(StagedCache.entry(for: label) == nil)
+    }
+
+    @Test func nothingIsStagedWhenNoUpdateIsNeeded() throws {
+        let label = try keptLabel()
+        defer { cleanUp(label) }
+        restageKeptVersionOnRelease(label: label, plist: plist(latest: "2.0", status: "upToDate"))
+        #expect(StagedCache.entry(for: label) == nil)
+    }
+}

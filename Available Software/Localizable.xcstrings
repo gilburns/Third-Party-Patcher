@@ -215,6 +215,12 @@
     "Get Help" : {
 
     },
+    "Held at this version by your IT team" : {
+      "comment" : "Managed app detail status: the app was rolled back and is kept at this version by the IT team."
+    },
+    "Held by Your IT Team" : {
+      "comment" : "Managed app status: the app was rolled back and is kept at this version by the IT team."
+    },
     "Help Info…" : {
 
     },

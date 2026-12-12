@@ -19,6 +19,7 @@ final class PatcherMenuViewModel: ObservableObject {
     @Published var deferralState: DeferralStateData?
     @Published var stagedPatches: [StagedPatch] = []
     @Published var detectedPatches: [DetectedPatch] = []
+    @Published var heldApps: [HeldApp] = []
     @Published var hasDiscoveredApps = false
     @Published var preferences = Preferences()
     @Published var lastRefreshed = Date()
@@ -82,6 +83,14 @@ final class PatcherMenuViewModel: ObservableObject {
         let id: String          // Installomator label key
         let displayName: String
         let availableVersion: String?
+        let installPaths: [String]
+    }
+
+    /// An app rolled back and held at its installed version through RollbackHold.
+    struct HeldApp: Identifiable {
+        let id: String          // Installomator label key
+        let displayName: String
+        let version: String
         let installPaths: [String]
     }
 
@@ -363,6 +372,7 @@ final class PatcherMenuViewModel: ObservableObject {
         preferences = Preferences()
         stagedPatches = loadStagedPatches()
         detectedPatches = loadDetectedPatches(excluding: stagedPatches)
+        heldApps = loadHeldApps()
         hasDiscoveredApps = discoveredAppsExist()
         powerStatus = PowerStatus.current()
         lastRefreshed = Date()
@@ -658,6 +668,31 @@ final class PatcherMenuViewModel: ObservableObject {
     /// The recorded install paths the apply phase would actually patch. Mirrors
     /// resolveInstallTargets: /Users/ copies are skipped when IgnoreAppsInHomeFolder is on.
     /// (With ConvertAppsInHomeFolder the /Users/ copy is what gets replaced, so it stays.)
+    /// Apps whose discovered status is `held` — rolled back and kept at that version by
+    /// RollbackHold. They are not pending updates, so they get their own list.
+    private func loadHeldApps() -> [HeldApp] {
+        let discoveredURL = AppConstants.patcherDiscoveredFolderURL
+        guard let plists = try? FileManager.default.contentsOfDirectory(
+            at: discoveredURL, includingPropertiesForKeys: nil
+        ) else { return [] }
+
+        var held: [HeldApp] = []
+        for plist in plists where plist.pathExtension == "plist" {
+            let label = plist.deletingPathExtension().lastPathComponent
+            guard let data = try? Data(contentsOf: plist),
+                  let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                  dict["updateStatus"] as? String == "held"
+            else { continue }
+            held.append(HeldApp(id: label,
+                                displayName: dict["name"] as? String ?? label,
+                                version: dict["installedVersion"] as? String ?? "",
+                                installPaths: installPaths(from: dict)))
+        }
+        return held.sorted {
+            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
+        }
+    }
+
     private func installPaths(from dict: [String: Any]) -> [String] {
         let foundInstalls = dict["foundInstalls"] as? [[String: Any]] ?? []
         let ignoreAppsInHomeFolder = preferences.ignoreAppsInHomeFolder

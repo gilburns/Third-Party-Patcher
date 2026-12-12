@@ -768,6 +768,11 @@ extension Patcher {
                 return
             }
 
+            guard !rollbackHeldLabels(prefs: prefs).contains(label) else {
+                Logger.log("⏸️ ensure: '\(label)' is held by RollbackHold — not updating it.")
+                return
+            }
+
             Logger.log("🔧 Ensuring '\(label)' is current…")
 
             writeEnsureStatus(.scanning)
