@@ -3496,7 +3496,7 @@ func runRollbackPass(showAll: Bool) {
                 // Every time, not once: the app's own updater is fighting the hold.
                 Logger.log("⚠️ Rollback: \(label) changed to \(installed) while held at \(entry.version) — its own updater is probably still on; rolling back again")
             }
-            guard prepareRollbackInstall(label: label, entry: entry, plist: plist) else {
+            guard cloneFromRollbackStore(label: label, entry: entry, plist: plist) else {
                 notes.note(label, "⚠️ Rollback: \(label) → \(entry.version) not started (see above)")
                 continue
             }
@@ -3512,10 +3512,11 @@ func runRollbackPass(showAll: Bool) {
 }
 
 /// Checks a kept installer (checksum and Team ID) and clones it into the label's cache
-/// folder for apply, discarding any forward update staged there so it can't be applied
-/// over the rollback. A file that fails a check is deleted from the store. True when the
-/// clone is in place.
-private func prepareRollbackInstall(label: String, entry: RollbackEntry, plist: [String: Any]) -> Bool {
+/// folder, replacing anything staged there. Used for a rollback (so a staged forward
+/// update can't be applied over it) and for a release that re-applies the kept newer
+/// version. A file that fails a check is deleted from the store. True when the clone is
+/// in place.
+private func cloneFromRollbackStore(label: String, entry: RollbackEntry, plist: [String: Any]) -> Bool {
     let fm = FileManager.default
     let source = RollbackStore.fileURL(of: entry, label: label)
     func drop(_ why: String) -> Bool {
@@ -3583,6 +3584,11 @@ private func noteRollbackFailure(label: String, version: String, threshold: Int)
 /// A label taken out of RollbackHold: clears its hold (and any failed attempts) and puts
 /// it back in line for normal patching without waiting for the next check. The newer
 /// version is downloaded and installed like any update, with deferrals and deadlines.
+/// Releases a label that has left RollbackHold. The label goes back to normal patching:
+/// it is re-run to get the latest version, and when that is still the version kept in the
+/// store's current slot, the kept installer is staged so no download is needed. Either
+/// way the update then waits for the user like any other (deferrals, deadlines and
+/// blocking-process rules apply).
 private func releaseRollbackHold(label: String) {
     let hold: RollbackHoldState?
     do {
@@ -3596,13 +3602,51 @@ private func releaseRollbackHold(label: String) {
         return
     }
     Logger.log("▶️ Rollback: \(label) released from \(hold.version) — back to normal patching")
-    guard let plist = discoveredPlist(for: label),
-          plist["updateStatus"] as? String == UpdateStatus.held.rawValue else { return }
-    let installed = plist["installedVersion"] as? String ?? ""
+
+    // Re-run the label now that the hold is gone, so its status reflects the latest
+    // version. Offline, fall back to the version the last check recorded.
+    let plist: [String: Any]
+    if let refreshed = refreshDiscoveredPlist(label: label, forceInstall: false, bypassUpdateDelay: false) {
+        plist = refreshed
+    } else {
+        Logger.log("ℹ️ Rollback: could not re-run \(label) — using the last checked version")
+        guard var stored = discoveredPlist(for: label) else { return }
+        if stored["updateStatus"] as? String == UpdateStatus.held.rawValue {
+            let installed = stored["installedVersion"] as? String ?? ""
+            let latest = stored["appNewVersion"] as? String ?? ""
+            let status: UpdateStatus = latest.isEmpty ? .unknown
+                : latest.compare(installed, options: .numeric) == .orderedDescending ? .updateRequired : .upToDate
+            updateDiscoveredPlist(label: label, updates: ["updateStatus": status.rawValue])
+            stored["updateStatus"] = status.rawValue
+        }
+        plist = stored
+    }
+    restageKeptVersionOnRelease(label: label, plist: plist)
+}
+
+/// After a release: when the latest version is the one kept in the store's current slot
+/// (the version the label was rolled back from), stages that installer instead of
+/// downloading it again. Anything else is left to the next stage.
+func restageKeptVersionOnRelease(label: String, plist: [String: Any]) {
+    guard plist["updateStatus"] as? String == UpdateStatus.updateRequired.rawValue else { return }
     let latest = plist["appNewVersion"] as? String ?? ""
-    let status: UpdateStatus = latest.isEmpty ? .unknown
-        : latest.compare(installed, options: .numeric) == .orderedDescending ? .updateRequired : .upToDate
-    updateDiscoveredPlist(label: label, updates: ["updateStatus": status.rawValue])
+    guard !latest.isEmpty,
+          let entry = RollbackStore.manifest(for: label)?.currentEntry,
+          entry.version == latest else {
+        Logger.log("ℹ️ Rollback: \(label) \(latest) is not kept — the next stage downloads it")
+        return
+    }
+    let type = plist["type"] as? String ?? ""
+    guard entry.type == type else {
+        // A bundle archive (zip) can't be installed as a dmg or pkg update.
+        Logger.log("ℹ️ Rollback: the kept \(label) v\(latest) is a \(entry.type), not a \(type) — the next stage downloads it")
+        return
+    }
+    guard cloneFromRollbackStore(label: label, entry: entry, plist: plist) else { return }
+    writeCacheMetadata(label: label, appNewVersion: latest,
+                       downloadURL: plist["downloadURL"] as? String ?? "",
+                       timestamp: ISO8601DateFormatter().string(from: Date()))
+    Logger.log("▶️ Rollback: staged the kept \(label) v\(latest) installer — no download needed")
 }
 
 private func appendCacheInstallTimestamp(label: String, timestamp: String, labelCacheURL: URL) {

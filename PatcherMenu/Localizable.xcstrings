@@ -194,6 +194,9 @@
     "Hard deadline: TODAY" : {
       "comment" : "The hard deadline for installing updates is today."
     },
+    "Held by Your IT Team" : {
+      "comment" : "Section header: apps rolled back and kept at their current version by the IT team."
+    },
     "Initial setup delay ends around %@" : {
       "comment" : "%@ = a date and time, already formatted."
     },
@@ -275,6 +278,9 @@
     },
     "Update checks start soon" : {
       "comment" : "Shown during the initial deployment delay, before the first scan."
+    },
+    "Your IT team is keeping this app at this version. It won't be updated until they release it." : {
+      "comment" : "Tooltip on an app in the Held by Your IT Team list of the menu bar window."
     }
   },
   "version" : "1.0"

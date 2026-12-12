@@ -1462,6 +1462,9 @@ private struct ManagedSoftwareGrid: View {
         case "userSpace":
             Label("Out of Scope", systemImage: "house.circle")
                 .font(.caption).foregroundStyle(.secondary)
+        case "held":
+            Label("Held by Your IT Team", systemImage: "pause.circle.fill")
+                .font(.caption).foregroundStyle(.indigo)
         default:
             Label("Status Unknown", systemImage: "questionmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
@@ -1589,6 +1592,9 @@ private struct ManagedAppDetailView: View {
                             case "userSpace":
                                 Label("Out of Scope — installed in user space", systemImage: "house.circle")
                                     .font(.caption).foregroundStyle(.secondary)
+                            case "held":
+                                Label("Held at this version by your IT team", systemImage: "pause.circle.fill")
+                                    .font(.caption).foregroundStyle(.indigo)
                             default:
                                 Label("Status Unknown", systemImage: "questionmark.circle")
                                     .font(.caption).foregroundStyle(.secondary)
