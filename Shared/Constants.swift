@@ -53,6 +53,10 @@ nonisolated struct AppConstants {
     /// so they are discarded.
     static let minimumDeferralMinutes = 30
 
+    /// `DeferralButtonDelaySeconds` is capped this many seconds short of
+    /// `DeferralCountdownSeconds`, so the user always has time to defer.
+    static let deferralButtonDelayMargin = 10
+
     static let applicationSupportURL: URL = {
         FileManager.default.urls(for: .libraryDirectory, in: .localDomainMask)
             .first?

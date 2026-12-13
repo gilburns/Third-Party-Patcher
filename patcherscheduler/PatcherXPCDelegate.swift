@@ -216,6 +216,21 @@ final class PatcherXPCHandler: NSObject, PatcherXPCProtocol {
             reply(false, "Dialog belongs to another user.")
             return
         }
+        // Before DeferralButtonDelaySeconds has passed, nothing that defers: Defer All,
+        // closing the window, or Install with apps unchecked.
+        if session.isDeferLocked() {
+            let defers: Bool
+            switch parsed {
+            case .secondary, .dismissed: defers = true
+            case .primary:               defers = !(value.flatMap(DialogChoice.decode)?.deferred.isEmpty ?? true)
+            case .displayed, .toggled:   defers = false
+            }
+            if defers {
+                Logger.log("⛔️ XPC: '\(parsed.rawValue)' for \(session.id) before deferring is allowed — rejected.")
+                reply(false, "Deferring is not available yet in dialog \(session.id).")
+                return
+            }
+        }
         // A value must be one the window offered: while choosing, the picks (Install) or a
         // menu value (Defer All); otherwise a menu value with the primary button, or a
         // checkbox state with the secondary button or a toggle.

@@ -353,6 +353,7 @@ final class NativeApplyWindow: ApplyPresenter, DeferralPresenter {
         let seconds     = max(prefs.deferralCountdownSeconds, 1)
         let autoAction  = prefs.deferralAutomaticAction.lowercased()
         let perApp      = prefs.deferralPerAppEnabled && !hardDeadlineReached && items.count > 1
+        let deferDelay  = hardDeadlineReached ? 0 : prefs.deferralButtonDelaySeconds
         let count       = items.count
         size = resolvedSize(prefs)
 
@@ -407,7 +408,10 @@ final class NativeApplyWindow: ApplyPresenter, DeferralPresenter {
         let id = session.id
         DialogSessionStore.removeResponses(id: id)
         defer { DialogSessionStore.removeResponses(id: id) }
-        Logger.log("ℹ️ Deferral: apply window opened to choose (\(count) item\(count == 1 ? "" : "s"), \(seconds)s\(perApp ? ", per-app" : ""))")
+        Logger.log("ℹ️ Deferral: apply window opened to choose (\(count) item\(count == 1 ? "" : "s"), \(seconds)s\(perApp ? ", per-app" : "")\(deferDelay > 0 ? ", defer after \(deferDelay)s" : ""))")
+        if !hardDeadlineReached, prefs.deferralButtonDelaySecondsRaw > deferDelay {
+            Logger.log("⚠️ DeferralButtonDelaySeconds \(prefs.deferralButtonDelaySecondsRaw) capped to \(deferDelay)s (\(AppConstants.deferralButtonDelayMargin)s short of DeferralCountdownSeconds)")
+        }
 
         /// The window closes: Defer All, or closed without an answer.
         func closeWindow() {
@@ -424,8 +428,15 @@ final class NativeApplyWindow: ApplyPresenter, DeferralPresenter {
             return hardDeadlineReached ? .deadlineForced : .proceed
         }
 
-        let ends = Date().addingTimeInterval(TimeInterval(seconds))
-        writer.update { $0.countdown = DialogSession.Countdown(ends: ends, seconds: seconds) }
+        let now  = Date()
+        let ends = now.addingTimeInterval(TimeInterval(seconds))
+        // Deferring waits DeferralButtonDelaySeconds (capped short of the countdown),
+        // counted like the countdown from when the window is on screen.
+        let unlocks = deferDelay > 0 ? now.addingTimeInterval(TimeInterval(deferDelay)) : nil
+        writer.update {
+            $0.countdown      = DialogSession.Countdown(ends: ends, seconds: seconds)
+            $0.deferUnlocksAt = unlocks
+        }
 
         while Date() < ends {
             if shutdownRequested {

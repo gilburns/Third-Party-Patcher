@@ -662,6 +662,32 @@ struct DialogTextTests {
         #expect(DialogSession.Deadline(date: nil, reached: false).urgency(now: now) == .none)
     }
 
+    @Test func deferButtonDelayIsCappedShortOfTheCountdown() {
+        func delay(_ prefs: [String: Any]) -> Int { Preferences(testPrefs: prefs).deferralButtonDelaySeconds }
+        #expect(delay([:]) == 0)
+        #expect(delay(["DeferralButtonDelaySeconds": 10]) == 10)
+        #expect(delay(["DeferralButtonDelaySeconds": -5]) == 0)
+        // Default countdown 300: at most 290.
+        #expect(delay(["DeferralButtonDelaySeconds": 600]) == 290)
+        #expect(delay(["DeferralButtonDelaySeconds": 60, "DeferralCountdownSeconds": 30]) == 20)
+        // Too short a countdown to leave the margin: no delay.
+        #expect(delay(["DeferralButtonDelaySeconds": 60, "DeferralCountdownSeconds": 8]) == 0)
+    }
+
+    @Test func deferLockHoldsOnlyWhileChoosingBeforeUnlock() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var session = DialogSessionWriter.makeSession(
+            kind: .applyList, uid: 0, prefs: Preferences(testPrefs: [:]), position: "center",
+            title: .verbatim("Updates"), message: nil, total: 1)
+        session.phase = .choosing
+        #expect(!session.isDeferLocked(at: now))
+        session.deferUnlocksAt = now.addingTimeInterval(10)
+        #expect(session.isDeferLocked(at: now))
+        #expect(!session.isDeferLocked(at: now.addingTimeInterval(10)))
+        session.phase = .running
+        #expect(!session.isDeferLocked(at: now))
+    }
+
     @Test func listsAndDurations() {
         #expect(DialogText.duration(minutes: 120).text == "2 hours")
         #expect(DialogText.duration(minutes: 90).text.hasPrefix("1 hour"))

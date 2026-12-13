@@ -20,7 +20,9 @@ enum DialogAction {
 
 /// The live state of one window. DialogWindow replaces `session` whenever its file changes.
 final class DialogModel: ObservableObject {
-    @Published var session: DialogSession
+    @Published var session: DialogSession {
+        didSet { if session.deferUnlocksAt != oldValue.deferUnlocksAt || session.phase != oldValue.phase { refreshDeferLock() } }
+    }
     /// Set by DialogWindow.
     var onAction: (DialogAction) -> Void = { _ in }
     /// The menu choice, sent back with the primary button (Defer All while choosing).
@@ -37,6 +39,25 @@ final class DialogModel: ObservableObject {
         self.selection = session.menu?.selected
         self.checked = session.checkbox?.checked ?? false
         self.deselected = Set(session.items.filter { $0.selected == false }.map(\.id))
+        refreshDeferLock()
+    }
+
+    /// While choosing, before `deferUnlocksAt`: Defer All, the checkboxes, the menu and
+    /// closing the window are locked.
+    @Published private(set) var deferLocked = false
+    private var unlockTask: Task<Void, Never>?
+
+    /// Sets `deferLocked` from the session, and clears it when the delay ends.
+    private func refreshDeferLock() {
+        unlockTask?.cancel()
+        unlockTask = nil
+        deferLocked = session.isDeferLocked()
+        guard deferLocked, let unlocks = session.deferUnlocksAt else { return }
+        unlockTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(unlocks.timeIntervalSinceNow, 0)))
+            guard !Task.isCancelled else { return }
+            self?.refreshDeferLock()
+        }
     }
 
     /// While choosing: what Install sends back.
@@ -204,6 +225,7 @@ struct ApplyListView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(session.items) { item in
                             ItemRow(item: item, isChecked: checkBinding(for: item))
+                                .disabled(model.deferLocked)
                             if item.id != session.items.last?.id { Divider().padding(.leading, 64) }
                         }
                     }
@@ -270,6 +292,7 @@ struct ApplyListView: View {
                 }
             }
             .fixedSize()
+            .disabled(model.deferLocked)
             .onChange(of: menuChoice) { _, value in model.selection = value }
         } else if !choosing, let help = session.help {
             HelpButton(help: help)
@@ -278,10 +301,23 @@ struct ApplyListView: View {
 
     @ViewBuilder private var footerButtons: some View {
         if choosing, let secondary = session.secondaryButton {
-            Button(secondary.label.text) { model.onAction(.secondary) }
-                .controlSize(.large)
-                .disabled(!secondary.enabled)
-                .fixedSize()
+            if model.deferLocked, let unlocks = session.deferUnlocksAt {
+                // Counts down to when deferring is allowed.
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let seconds = Int(max(unlocks.timeIntervalSince(context.date), 0).rounded(.up))
+                    Button(String(localized: "\(secondary.label.text) · \(seconds)",
+                                  comment: "Deferral prompt: the Defer button, dimmed, with the seconds until it can be clicked")) {}
+                        .controlSize(.large)
+                        .monospacedDigit()
+                        .disabled(true)
+                        .fixedSize()
+                }
+            } else {
+                Button(secondary.label.text) { model.onAction(.secondary) }
+                    .controlSize(.large)
+                    .disabled(!secondary.enabled)
+                    .fixedSize()
+            }
         }
         if let button = session.button {
             Button(primaryTitle) { model.onAction(.primary) }
