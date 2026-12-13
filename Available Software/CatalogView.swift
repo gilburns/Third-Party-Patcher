@@ -1032,6 +1032,15 @@ private struct ItemDetailView: View {
                         iconColor: .green
                     ))
                 }
+            case "rolledBack":
+                let from = raw["fromVersion"] as? String ?? "?"
+                let to   = raw["toVersion"]   as? String ?? "?"
+                events.append(HistoryEvent(
+                    date: date,
+                    title: String(localized: "Rolled back: v\(from) → v\(to)", comment: "History event: the IT team rolled the app back to an earlier version. First %@ = version before, second = version after."),
+                    icon: "arrow.uturn.backward.circle.fill",
+                    iconColor: .indigo
+                ))
             default:
                 break
             }
@@ -2219,6 +2228,7 @@ private func historyIcon(_ entry: AvailableSoftwareViewModel.HistoryEntry) -> St
     case "applied":      return "arrow.up.circle.fill"
     case "selfService":  return "arrow.down.circle.fill"
     case "discovered":   return "magnifyingglass.circle.fill"
+    case "rolledBack":   return "arrow.uturn.backward.circle.fill"
     default:             return "circle.fill"
     }
 }
@@ -2228,6 +2238,7 @@ private func historyColor(_ entry: AvailableSoftwareViewModel.HistoryEntry) -> C
     case "applied":      return .green
     case "selfService":  return .blue
     case "discovered":   return .secondary
+    case "rolledBack":   return .indigo
     default:             return .secondary
     }
 }
@@ -2244,6 +2255,10 @@ private func historyTitle(_ entry: AvailableSoftwareViewModel.HistoryEntry) -> S
     case "discovered":
         let version = entry.toVersion ?? String(localized: "unknown", comment: "Version number could not be determined.")
         return String(localized: "Discovered: v\(version)", comment: "History event. %@ = the version found installed.")
+    case "rolledBack":
+        let from = entry.fromVersion ?? "?"
+        let to   = entry.toVersion   ?? "?"
+        return String(localized: "Rolled back: v\(from) → v\(to)", comment: "History event: the IT team rolled the app back to an earlier version. First %@ = version before, second = version after.")
     default:
         return entry.eventType
     }

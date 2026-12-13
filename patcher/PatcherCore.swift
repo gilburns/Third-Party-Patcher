@@ -3116,6 +3116,8 @@ private func keepForRollbackOrDelete(stagedFileURL: URL, label: String, type: St
                                                 type: type, teamID: plist["expectedTeamID"] as? String ?? "",
                                                 source: .applied)
         Logger.log("↩️ Rollback: kept the \(label) v\(version) installer")
+        recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.rollbackCaptured, version: version,
+                            detail: RollbackSource.applied.rawValue)
         for old in evicted { Logger.verbose("↩️ Rollback: dropped \(label) v\(old.version)") }
     } catch {
         Logger.log("⚠️ Rollback: could not keep the \(label) v\(version) installer: \(error.localizedDescription)")
@@ -3221,6 +3223,8 @@ private func seedRollbackStore(prefs: Preferences, bandwidthLimit: String?) {
 
         func fail(_ reason: String, waitForNewVersion: Bool) {
             Logger.log("↩️ Rollback: could not seed \(label) v\(installed) — \(reason)")
+            recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.rollbackSeedFailed, version: installed,
+                                detail: reason, skipIfRepeat: true)
             do {
                 try RollbackStore.recordSeedFailure(label: label, attempt: RollbackSeedAttempt(
                     appNewVersion: latest, date: Date(), reason: reason, waitForNewVersion: waitForNewVersion))
@@ -3271,6 +3275,8 @@ private func seedRollbackStore(prefs: Preferences, bandwidthLimit: String?) {
             try RollbackStore.capture(label: label, installer: file, version: installed, type: type,
                                       teamID: teamID, source: .seeded)
             Logger.log("↩️ Rollback: seeded \(label) v\(installed)")
+            recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.rollbackCaptured, version: installed,
+                                detail: RollbackSource.seeded.rawValue)
         } catch {
             fail("could not keep the download: \(error.localizedDescription)", waitForNewVersion: false)
         }
@@ -3291,6 +3297,8 @@ private func seedFromStagingDownload(label: String, file: URL, version: String, 
         try RollbackStore.capture(label: label, installer: file, version: version, type: type,
                                   teamID: plist["expectedTeamID"] as? String ?? "", source: .seeded)
         Logger.log("↩️ Rollback: kept the download as the \(label) v\(version) seed")
+        recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.rollbackCaptured, version: version,
+                            detail: RollbackSource.seeded.rawValue)
         return true
     } catch {
         Logger.log("⚠️ Rollback: could not keep the \(label) v\(version) download: \(error.localizedDescription)")
@@ -3350,6 +3358,8 @@ private func archiveOutgoingBundleForRollback(label: String, plist: [String: Any
                                   teamID: teamID, source: .bundle)
         let size = RollbackStore.manifest(for: label)?.entry(for: version)?.sizeBytes ?? 0
         Logger.log("↩️ Rollback: archived the outgoing \(label) v\(version) (\(formattedBytes(size)), \(String(format: "%.1f", Date().timeIntervalSince(start)))s)")
+        recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.rollbackCaptured, version: version,
+                            detail: RollbackSource.bundle.rawValue)
     } catch {
         Logger.log("⚠️ Rollback: could not archive \(appPath): \(error.localizedDescription) — updating without it")
     }
@@ -3495,6 +3505,8 @@ func runRollbackPass(showAll: Bool) {
             if drift {
                 // Every time, not once: the app's own updater is fighting the hold.
                 Logger.log("⚠️ Rollback: \(label) changed to \(installed) while held at \(entry.version) — its own updater is probably still on; rolling back again")
+                recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.heldVersionDrift, version: entry.version,
+                                    fromVersion: entry.version, toVersion: installed)
             }
             guard cloneFromRollbackStore(label: label, entry: entry, plist: plist) else {
                 notes.note(label, "⚠️ Rollback: \(label) → \(entry.version) not started (see above)")
@@ -3556,7 +3568,8 @@ private func markHeld(label: String) {
 
 /// After a successful rollback install: records the hold and the version now on disk.
 private func finishRollback(label: String, fromVersion: String, toVersion: String) {
-    let latest = discoveredPlist(for: label)?["appNewVersion"] as? String ?? ""
+    let plist = discoveredPlist(for: label)
+    let latest = plist?["appNewVersion"] as? String ?? ""
     let status: UpdateStatus = latest.compare(toVersion, options: .numeric) == .orderedDescending ? .held : .upToDate
     updateDiscoveredPlist(label: label, updates: ["installedVersion": toVersion, "updateStatus": status.rawValue])
     do {
@@ -3565,12 +3578,23 @@ private func finishRollback(label: String, fromVersion: String, toVersion: Strin
         Logger.log("⚠️ Rollback: could not record the hold for \(label): \(error.localizedDescription)")
     }
     Logger.log("✅ Rolled back \(label) \(fromVersion) → \(toVersion); held until it is taken out of RollbackHold")
+    recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.rolledBack, version: toVersion,
+                        fromVersion: fromVersion, toVersion: toVersion)
+    appendWebhookRollback(label: label, displayName: plist?["name"] as? String ?? label,
+                          outcome: "rolledBack", fromVersion: fromVersion, toVersion: toVersion)
 }
 
 /// After a failed rollback install: counts it, and gives up at the apply-failure threshold.
 private func noteRollbackFailure(label: String, version: String, threshold: Int) {
     do {
         let attempt = try RollbackStore.recordRollbackFailure(label: label, version: version, threshold: threshold)
+        let reason = attempt.gaveUp
+            ? "installation failed \(attempt.failures) time(s) — giving up until it is taken out of RollbackHold"
+            : "installation failed (\(attempt.failures)/\(max(threshold, 1))) — retrying next cycle"
+        recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.rollbackFailed, version: version, detail: reason)
+        let plist = discoveredPlist(for: label)
+        appendWebhookRollback(label: label, displayName: plist?["name"] as? String ?? label, outcome: "failed",
+                              fromVersion: plist?["installedVersion"] as? String, toVersion: version, reason: reason)
         if attempt.gaveUp {
             Logger.log("🚫 Rollback: \(label) → \(version) failed \(attempt.failures) time(s) — giving up until \(label) is taken out of RollbackHold")
         } else {
@@ -3581,9 +3605,6 @@ private func noteRollbackFailure(label: String, version: String, threshold: Int)
     }
 }
 
-/// A label taken out of RollbackHold: clears its hold (and any failed attempts) and puts
-/// it back in line for normal patching without waiting for the next check. The newer
-/// version is downloaded and installed like any update, with deferrals and deadlines.
 /// Releases a label that has left RollbackHold. The label goes back to normal patching:
 /// it is re-run to get the latest version, and when that is still the version kept in the
 /// store's current slot, the kept installer is staged so no download is needed. Either
@@ -3602,6 +3623,9 @@ private func releaseRollbackHold(label: String) {
         return
     }
     Logger.log("▶️ Rollback: \(label) released from \(hold.version) — back to normal patching")
+    recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.rollbackReleased, version: hold.version)
+    appendWebhookRollback(label: label, displayName: discoveredPlist(for: label)?["name"] as? String ?? label,
+                          outcome: "released", fromVersion: hold.version, toVersion: nil)
 
     // Re-run the label now that the hold is gone, so its status reflects the latest
     // version. Offline, fall back to the version the last check recorded.
@@ -3647,6 +3671,7 @@ func restageKeptVersionOnRelease(label: String, plist: [String: Any]) {
                        downloadURL: plist["downloadURL"] as? String ?? "",
                        timestamp: ISO8601DateFormatter().string(from: Date()))
     Logger.log("▶️ Rollback: staged the kept \(label) v\(latest) installer — no download needed")
+    recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.rollbackReapplied, version: latest)
 }
 
 private func appendCacheInstallTimestamp(label: String, timestamp: String, labelCacheURL: URL) {

@@ -47,6 +47,7 @@ struct SummaryReporter {
         lines.append(stat("  Up to date:",             sc["upToDate"]      ?? 0))
         lines.append(stat("  Update required:",        sc["updateRequired"] ?? 0))
         lines.append(stat("  Delayed:",                sc["delayed"]        ?? 0))
+        lines.append(stat("  Held (RollbackHold):",    sc["held"]           ?? 0))
         lines.append(stat("  Unknown status:",         sc["unknown"]        ?? 0))
         lines.append(stat("  Would downgrade:",        sc["wouldDowngrade"] ?? 0))
         lines.append(String(repeating: "─", count: w))
@@ -68,6 +69,13 @@ struct SummaryReporter {
         lines.append(stat("Scan-broken labels:",       scanBroken.count))
         lines.append(stat("Stage-broken labels:",      stageBroken.count))
         lines.append(String(repeating: "─", count: w))
+
+        let rollback = ctx.prefs.rollbackStatusReport(discoveredPlists: ctx.discoveredPlists)
+        if rollback.enrolledCount > 0 {
+            let kept = ByteCountFormatter.string(fromByteCount: rollback.storeBytes, countStyle: .file)
+            lines.append(" \(col("Rollback:", 15)) \(rollback.enrolledCount) enrolled, \(rollback.readyLabels.count) ready, \(rollback.heldLabels.count) held, \(kept) kept")
+            lines.append(String(repeating: "─", count: w))
+        }
 
         func runLine(_ label: String, startKey: String, countKey: String, countNoun: String) -> String {
             if let date = ctx.configDate(startKey) {
@@ -109,6 +117,7 @@ struct SummaryReporter {
             "upToDate":           sc["upToDate"]      ?? 0,
             "updateRequired":     sc["updateRequired"] ?? 0,
             "delayed":            sc["delayed"]        ?? 0,
+            "held":               sc["held"]           ?? 0,
             "unknownStatus":      sc["unknown"]        ?? 0,
             "wouldDowngrade":     sc["wouldDowngrade"] ?? 0,
             "labelsEverApplied":  everApplied,
@@ -131,6 +140,13 @@ struct SummaryReporter {
 
         d["deadline"] = DeadlineSummary(ctx, pendingItems: buildPendingItems(ctx)).jsonObject()
 
+        // Flat keys for `patcherreport get` (MDM extension attributes), plus the totals.
+        let rollback = ctx.prefs.rollbackStatusReport(discoveredPlists: ctx.discoveredPlists)
+        d["rollbackStoreBytes"]  = rollback.storeBytes
+        d["rollbackHeldLabels"]  = rollback.heldLabels
+        d["rollbackReadyLabels"] = rollback.readyLabels
+        d["rollback"]            = rollback.totalsObject()
+
         return d
     }
 
@@ -145,6 +161,7 @@ struct SummaryReporter {
             ["upToDate",           "\(sc["upToDate"]      ?? 0)"],
             ["updateRequired",     "\(sc["updateRequired"] ?? 0)"],
             ["delayed",            "\(sc["delayed"]        ?? 0)"],
+            ["held",               "\(sc["held"]           ?? 0)"],
             ["unknownStatus",      "\(sc["unknown"]        ?? 0)"],
             ["wouldDowngrade",     "\(sc["wouldDowngrade"] ?? 0)"],
             ["labelsEverApplied",  "\(everApplied)"],
@@ -153,6 +170,13 @@ struct SummaryReporter {
             ["scanBrokenCount",    "\((ctx.config["lastScanBrokenLabels"] as? [String] ?? []).count)"],
             ["stageBrokenCount",   "\((ctx.config["stageBrokenLabels"]    as? [String] ?? []).count)"],
         ]
+        let rollback = ctx.prefs.rollbackStatusReport(discoveredPlists: ctx.discoveredPlists)
+        rows.append(contentsOf: [
+            ["rollbackEnrolled",   "\(rollback.enrolledCount)"],
+            ["rollbackReady",      "\(rollback.readyLabels.count)"],
+            ["rollbackHeld",       "\(rollback.heldLabels.count)"],
+            ["rollbackStoreBytes", "\(rollback.storeBytes)"],
+        ])
         rows.append(contentsOf: DeadlineSummary(ctx, pendingItems: buildPendingItems(ctx)).csvRows())
         return rows.map(csvRow).joined(separator: "\n")
     }

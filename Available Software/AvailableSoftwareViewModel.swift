@@ -118,7 +118,7 @@ final class AvailableSoftwareViewModel: ObservableObject {
         let label: String
         let displayName: String
         let date: Date
-        let eventType: String       // "applied" | "selfService" | "discovered"
+        let eventType: String       // "applied" | "selfService" | "discovered" | "rolledBack"
         let fromVersion: String?
         let toVersion: String?
         let iconURL: URL?
@@ -637,6 +637,14 @@ final class AvailableSoftwareViewModel: ObservableObject {
                         iconURL: icon
                     ))
                     pending = false
+                case "rolledBack":
+                    result.append(HistoryEntry(
+                        label: label, displayName: name, date: date,
+                        eventType: "rolledBack",
+                        fromVersion: raw["fromVersion"] as? String,
+                        toVersion:   raw["toVersion"]   as? String,
+                        iconURL: icon
+                    ))
                 case "discovered":
                     result.append(HistoryEntry(
                         label: label, displayName: name, date: date,

@@ -20,6 +20,7 @@ struct RecentReporter {
         let from:     String   // installedVersion or fromVersion
         let to:       String   // availableVersion or toVersion
         let sizeStr:  String
+        let detail:   String   // rollback events: worded by labelEventDetail
     }
 
     func run(to path: String?) {
@@ -41,7 +42,10 @@ struct RecentReporter {
                     date:    event.date,
                     from:    event.fromVersion    ?? event.installedVersion ?? "",
                     to:      event.toVersion      ?? event.availableVersion ?? "",
-                    sizeStr: sizeStr
+                    sizeStr: sizeStr,
+                    detail:  event.type.hasPrefix("rollback") || event.type == LabelHistoryEvent.EventType.rolledBack
+                             || event.type == LabelHistoryEvent.EventType.heldVersionDrift
+                             ? labelEventDetail(event) : ""
                 ))
             }
         }
@@ -66,12 +70,12 @@ struct RecentReporter {
         case LabelHistoryEvent.EventType.discovered:
             return "v\(e.from)"
         default:
-            return ""
+            return e.detail
         }
     }
 
     private func buildTable(_ events: [RecentEvent], ctx: ReportContext) -> String {
-        let w = 78
+        let w = 84
         var lines: [String] = []
         lines.append(String(repeating: "═", count: w))
         lines.append(" Recent Activity  —  last \(days) day(s)  —  \(shortDateTime(ctx.now))")
@@ -79,10 +83,10 @@ struct RecentReporter {
         if events.isEmpty {
             lines.append(" No events recorded in the last \(days) day(s).")
         } else {
-            lines.append(" \(col("Label", 24))  \(col("Event", 13))  \(col("Date", 16))  Details")
+            lines.append(" \(col("Label", 24))  \(col("Event", 18))  \(col("Date", 16))  Details")
             lines.append(String(repeating: "─", count: w))
             for e in events {
-                lines.append(" \(col(e.label, 24))  \(col(e.type, 13))  \(col(shortDateTime(e.date), 16))  \(eventDetail(e))")
+                lines.append(" \(col(e.label, 24))  \(col(e.type, 18))  \(col(shortDateTime(e.date), 16))  \(eventDetail(e))")
             }
         }
         lines.append(String(repeating: "═", count: w))

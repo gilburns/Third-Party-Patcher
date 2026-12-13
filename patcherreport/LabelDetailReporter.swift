@@ -36,6 +36,7 @@ struct LabelDetailReporter {
             let eligible = delay.eligibleDate.map { "eligible \(shortDateTime($0)) (\(delay.daysRemaining)d)" } ?? "eligible date unknown"
             lines.append(" Delayed: \(delay.installedVersion) → \(delay.availableVersion), \(eligible)")
         }
+        lines.append(contentsOf: rollbackLines())
         lines.append(String(repeating: "═", count: w))
         lines.append(" \(col("Date", 16))  \(col("Event", 23))  Details")
         lines.append(String(repeating: "─", count: w))
@@ -59,6 +60,7 @@ struct LabelDetailReporter {
             if let v = event.fileSizeBytes     { d["fileSizeBytes"]     = v }
             if let v = event.deferralMinutes   { d["deferralMinutes"]   = v }
             if let v = event.blockingProcessName { d["blockingProcessName"] = v }
+            if let v = event.detail            { d["detail"]            = v }
             return d
         }
         var out: [String: Any] = [
@@ -76,8 +78,52 @@ struct LabelDetailReporter {
             }
             out["delayed"] = d
         }
+        if let row = rollbackRow() {
+            func slot(_ e: RollbackEntry?) -> Any {
+                guard let e else { return NSNull() }
+                return ["version": e.version, "source": e.source.rawValue, "type": e.type,
+                        "sizeBytes": e.sizeBytes, "capturedDate": iso.string(from: e.capturedDate)] as [String: Any]
+            }
+            var r: [String: Any] = ["state": row.state.rawValue, "current": slot(row.current),
+                                    "previous": slot(row.previous), "storeBytes": row.storeBytes]
+            if let h = row.hold {
+                r["heldVersion"] = h.version
+                r["heldSince"]   = iso.string(from: h.since)
+            }
+            if !row.note.isEmpty { r["note"] = row.note }
+            out["rollback"] = r
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]) else { return "{}" }
         return String(data: data, encoding: .utf8) ?? "{}"
+    }
+
+    /// The label's rollback status, or nil when it isn't enrolled, held or kept.
+    private func rollbackRow() -> RollbackStatusRow? {
+        let prefs = Preferences()
+        let manifest = RollbackStore.manifest(for: label)
+        let inHoldList = prefs.rollbackHoldConfigured.contains(label)
+        let enrolled = prefs.isRollbackEnrolled(label)
+        guard enrolled || manifest != nil || inHoldList else { return nil }
+        let url = AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(label).plist")
+        let plist = (try? Data(contentsOf: url)).flatMap {
+            try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any]
+        }
+        return RollbackStatusRow.make(label: label, plist: plist, manifest: manifest,
+                                      enrolled: enrolled, inHoldList: inHoldList)
+    }
+
+    private func rollbackLines() -> [String] {
+        guard let row = rollbackRow() else { return [] }
+        func slot(_ e: RollbackEntry?) -> String {
+            guard let e else { return "—" }
+            return "\(e.version) (\(e.source.rawValue), \(ByteCountFormatter.string(fromByteCount: e.sizeBytes, countStyle: .file)))"
+        }
+        var lines = [" Rollback: \(row.state.rawValue)  —  current \(slot(row.current)), previous \(slot(row.previous))"]
+        if let h = row.hold {
+            lines.append("   Held at \(h.version) since \(shortDate(h.since))")
+        }
+        if !row.note.isEmpty { lines.append("   \(row.note)") }
+        return lines
     }
 
     /// The label's current update-delay hold, read from its discovered plist.
@@ -92,7 +138,7 @@ struct LabelDetailReporter {
     private func buildCSV(_ h: LabelHistory) -> String {
         var rows = [csvRow(["date", "eventType", "installedVersion", "availableVersion",
                             "fromVersion", "toVersion", "downloadURL", "fileSizeBytes",
-                            "deferralMinutes", "blockingProcessName"])]
+                            "deferralMinutes", "blockingProcessName", "detail"])]
         for event in h.events {
             rows.append(csvRow([
                 shortDateTime(event.date),
@@ -104,7 +150,8 @@ struct LabelDetailReporter {
                 event.downloadURL        ?? "",
                 event.fileSizeBytes.map    { "\($0)" } ?? "",
                 event.deferralMinutes.map  { "\($0)" } ?? "",
-                event.blockingProcessName  ?? ""
+                event.blockingProcessName  ?? "",
+                event.detail               ?? ""
             ]))
         }
         return rows.joined(separator: "\n")
@@ -151,6 +198,20 @@ func labelEventDetail(_ event: LabelHistoryEvent) -> String {
         return "skipped, screen locked — \(event.blockingProcessName ?? "")"
     case LabelHistoryEvent.EventType.blockingProcessOtherUser:
         return "skipped, open in another user's session — \(event.blockingProcessName ?? "")"
+    case LabelHistoryEvent.EventType.rollbackCaptured:
+        return "kept v\(event.availableVersion ?? "?") for rollback (\(event.detail ?? "?"))"
+    case LabelHistoryEvent.EventType.rollbackSeedFailed:
+        return "could not keep v\(event.availableVersion ?? "?") — \(event.detail ?? "")"
+    case LabelHistoryEvent.EventType.rolledBack:
+        return "\(event.fromVersion ?? "") → \(event.toVersion ?? ""), held"
+    case LabelHistoryEvent.EventType.rollbackFailed:
+        return "rollback to v\(event.availableVersion ?? "?") failed — \(event.detail ?? "")"
+    case LabelHistoryEvent.EventType.rollbackReleased:
+        return "released from hold at v\(event.availableVersion ?? "?")"
+    case LabelHistoryEvent.EventType.rollbackReapplied:
+        return "kept v\(event.availableVersion ?? "?") staged, no download"
+    case LabelHistoryEvent.EventType.heldVersionDrift:
+        return "changed to v\(event.toVersion ?? "?") while held at v\(event.fromVersion ?? "?")"
     default:
         return ""
     }
