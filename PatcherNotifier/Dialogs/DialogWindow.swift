@@ -9,6 +9,13 @@
 import AppKit
 import SwiftUI
 
+/// Reaches `activate(ignoringOtherApps:)` without its "to be deprecated" warning: a call
+/// through a protocol requirement isn't checked against the method's availability.
+private protocol ForcedActivation {
+    func activate(ignoringOtherApps flag: Bool)
+}
+extension NSApplication: ForcedActivation {}
+
 /// Accepts key focus without a visible title bar, and handles the quit key.
 private final class DialogNSWindow: NSWindow {
     var onQuitKey: (() -> Void)?
@@ -204,10 +211,19 @@ final class DialogWindow: NSObject, NSWindowDelegate {
         blurWindows = []
     }
 
+    /// Makes the window the key window, so its default button answers Return.
+    ///
+    /// `NSApp.activate()` is cooperative: it activates only when the active app has yielded,
+    /// and nothing yields to an agent that launchd started, so the request was ignored. The
+    /// older `activate(ignoringOtherApps: true)` still activates regardless (it is marked only
+    /// "to be deprecated"), and is what swiftDialog uses. As there, it runs on the next turn
+    /// of the main loop, after the window is ordered in.
     private func bringForward() {
-        NSApp.activate()
-        window.orderFrontRegardless()
-        window.makeKey()
+        DispatchQueue.main.async { [window] in
+            (NSApp as ForcedActivation).activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.orderFrontRegardless()
+        }
     }
 
     // MARK: Blur
