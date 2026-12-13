@@ -243,8 +243,18 @@ struct DialogSession: Codable, Equatable {
     /// Choosing: the hard deadline, shown as a badge in the large window's side panel
     /// as it nears. nil: no hard deadline (DeadlineDaysHard is 0, or none is active yet).
     var deadline: Deadline? = nil
+    /// Choosing: until this time the user can't defer (DeferralButtonDelaySeconds). Defer
+    /// All counts down, the checkboxes and "Defer for" menu are locked, and the window
+    /// can't be closed; Install is available at once. nil: no delay.
+    var deferUnlocksAt: Date? = nil
 
     var isExpired: Bool { expires < Date() }
+
+    /// Choosing, before `deferUnlocksAt`: every way to defer is locked.
+    func isDeferLocked(at now: Date = Date()) -> Bool {
+        guard phase == .choosing, let unlocks = deferUnlocksAt else { return false }
+        return now < unlocks
+    }
 
     /// The user is being asked something: a prompt, or the apply window while choosing.
     /// PatcherNotifier reports when these are on screen, and patcher waits for the answer.

@@ -65,6 +65,7 @@ final class DialogWindow: NSObject, NSWindowDelegate {
             case .primary where choosing:
                 self.onAction(action, self.model.choice.encoded())
             case .secondary where choosing:
+                guard !self.model.deferLocked else { return }
                 self.onAction(action, self.model.session.menu == nil ? nil : self.model.selection)
             case .primary:
                 self.onAction(action, self.model.selection)
@@ -76,7 +77,7 @@ final class DialogWindow: NSObject, NSWindowDelegate {
             }
         }
         model.onToggle   = onToggle
-        window.onQuitKey = { [weak self] in self?.onAction(.dismissed, nil) }
+        window.onQuitKey = { [weak self] in self?.dismiss() }
 
         window.title = session.branding.appTitle
         window.isMovable = session.window.movable
@@ -281,7 +282,16 @@ final class DialogWindow: NSObject, NSWindowDelegate {
 
     /// The title-bar close button (only shown when DialogShowWindowButtons includes it).
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        onAction(.dismissed, nil)
+        dismiss()
         return false
+    }
+
+    /// The quit key or close button. Closing defers, so not while deferring is locked.
+    private func dismiss() {
+        if model.deferLocked {
+            NSSound.beep()
+            return
+        }
+        onAction(.dismissed, nil)
     }
 }

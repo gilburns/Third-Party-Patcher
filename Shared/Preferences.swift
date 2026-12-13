@@ -855,6 +855,23 @@ struct Preferences {
         prefs["DeferralCountdownSeconds"] as? Int ?? 300
     }
 
+    /// Seconds after the deferral prompt appears before the user can defer: Defer All,
+    /// the per-app checkboxes, the "Defer for" menu and closing the window stay locked
+    /// until then. Install is available at once. Defaults to 0 (no delay).
+    var deferralButtonDelaySecondsRaw: Int {
+        prefs["DeferralButtonDelaySeconds"] as? Int ?? 0
+    }
+
+    /// DeferralButtonDelaySeconds as applied: never negative, and always at least
+    /// `AppConstants.deferralButtonDelayMargin` seconds short of the deferral countdown,
+    /// so deferring is always possible before the automatic action. 0 when the countdown
+    /// is too short to leave that margin.
+    var deferralButtonDelaySeconds: Int {
+        let countdown = max(deferralCountdownSeconds, 1)
+        let cap = max(countdown - AppConstants.deferralButtonDelayMargin, 0)
+        return min(max(deferralButtonDelaySecondsRaw, 0), cap)
+    }
+
     /// What happens when the deferral prompt's countdown (DeferralCountdownSeconds) ends
     /// without an answer. Applies to every update in the prompt, whatever is checked.
     /// Options: defer | continue

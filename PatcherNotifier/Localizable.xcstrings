@@ -1,6 +1,10 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ · %lld": {
+      "comment": "Deferral prompt: the Defer button, dimmed, with the seconds until it can be clicked",
+      "extractionState": "manual"
+    },
     "%@:": {
       "comment": "Notification title: the organization's name for its updates, leading the update's own title",
       "extractionState": "manual"
