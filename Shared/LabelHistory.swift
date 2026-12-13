@@ -12,6 +12,8 @@
 //    updateFound  — a newer version was detected (scan or check)
 //    staged       — update downloaded successfully (includes file size)
 //    applied      — update installed successfully
+//    rollback*, rolledBack, heldVersionDrift — rollback store and RollbackHold
+//      (see EventType)
 //
 
 import Foundation
@@ -29,6 +31,9 @@ struct LabelHistoryEvent: Codable {
     let toVersion: String?           // applied
     let deferralMinutes: Int?        // userDeferred, timedOutDeferred
     let blockingProcessName: String? // blockingProcess* events
+    /// rollbackCaptured: the source (applied, seeded, bundle); rollbackSeedFailed and
+    /// rollbackFailed: the reason. Optional with a default so older history still decodes.
+    var detail: String? = nil
 
     // MARK: Factories
 
@@ -181,6 +186,18 @@ struct LabelHistoryEvent: Codable {
                           deferralMinutes: nil, blockingProcessName: nil)
     }
 
+    /// A rollback event. `version` is the version the event is about (kept, seeded,
+    /// held, staged); `fromVersion`/`toVersion` are set for a rollback or a drift.
+    static func rollback(type: String, date: Date, version: String? = nil,
+                         fromVersion: String? = nil, toVersion: String? = nil,
+                         detail: String? = nil) -> LabelHistoryEvent {
+        LabelHistoryEvent(type: type, date: date,
+                          installedVersion: nil, availableVersion: version,
+                          downloadURL: nil, fileSizeBytes: nil,
+                          fromVersion: fromVersion, toVersion: toVersion,
+                          deferralMinutes: nil, blockingProcessName: nil, detail: detail)
+    }
+
     enum EventType {
         static let discovered  = "discovered"
         static let updateFound = "updateFound"
@@ -202,6 +219,14 @@ struct LabelHistoryEvent: Codable {
         // Running app skipped (not prompted) because it was open in another logged-in
         // user's session (fast user switching)
         static let blockingProcessOtherUser = "blockingProcessOtherUser"
+        // Rollback (RollbackLabels / RollbackHold)
+        static let rollbackCaptured   = "rollbackCaptured"    // an installer was kept (detail: source)
+        static let rollbackSeedFailed = "rollbackSeedFailed"  // seeding the installed version failed (detail: reason)
+        static let rolledBack         = "rolledBack"          // rolled back fromVersion → toVersion and held
+        static let rollbackFailed     = "rollbackFailed"      // a rollback install failed (detail: reason)
+        static let rollbackReleased   = "rollbackReleased"    // taken out of RollbackHold (version: the held version)
+        static let rollbackReapplied  = "rollbackReapplied"   // on release, the kept newer version was staged
+        static let heldVersionDrift   = "heldVersionDrift"    // the app changed while held (from held → to installed)
     }
 }
 
@@ -345,6 +370,22 @@ func recordApplied(label: String, fromVersion: String, toVersion: String, date: 
 func recordSelfServiceInstall(label: String, date: Date) {
     LabelHistory.append(event: .selfServiceInstall(date: date), label: label)
     Logger.log("📖 History: selfServiceInstall recorded for \(label)")
+}
+
+/// Records a rollback event (see LabelHistoryEvent.EventType). With `skipIfRepeat`, nothing
+/// is written when the label's last event of this type has the same version and detail,
+/// so a failure retried every cycle is recorded once.
+func recordRollbackEvent(label: String, type: String, version: String? = nil,
+                         fromVersion: String? = nil, toVersion: String? = nil,
+                         detail: String? = nil, skipIfRepeat: Bool = false, date: Date = Date()) {
+    if skipIfRepeat, let last = LabelHistory.load(label: label)?.lastEvent(ofType: type),
+       last.availableVersion == version, last.detail == detail {
+        return
+    }
+    LabelHistory.append(event: .rollback(type: type, date: date, version: version,
+                                         fromVersion: fromVersion, toVersion: toVersion, detail: detail),
+                        label: label)
+    Logger.verbose("📖 History: \(type) recorded for \(label)")
 }
 
 /// Records a blocking-process dialog outcome for a single label.

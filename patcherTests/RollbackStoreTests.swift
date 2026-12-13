@@ -578,3 +578,148 @@ struct RollbackReleaseTests {
         #expect(StagedCache.entry(for: label) == nil)
     }
 }
+
+// MARK: - Rollback status rows (reporting)
+
+struct RollbackStatusRowTests {
+
+    private func entry(_ version: String, source: RollbackSource = .applied) -> RollbackEntry {
+        RollbackEntry(version: version, file: "\(version)/App.dmg", type: "dmg", teamID: "ABCDE12345",
+                      sizeBytes: 100, sha256: "x", capturedDate: Date(timeIntervalSince1970: 0), source: source)
+    }
+
+    private func twoSlots() -> RollbackManifest {
+        var m = RollbackManifest()
+        _ = m.recordForwardInstall(entry("1.0", source: .bundle))
+        _ = m.recordForwardInstall(entry("2.0"))
+        return m
+    }
+
+    private func plist(installed: String = "2.0", latest: String = "2.0", type: String = "dmg") -> [String: Any] {
+        ["installedVersion": installed, "appNewVersion": latest, "type": type]
+    }
+
+    private func make(plist: [String: Any]? = nil, manifest: RollbackManifest?,
+                      enrolled: Bool = true, inHoldList: Bool = false) -> RollbackStatusRow {
+        RollbackStatusRow.make(label: "app", plist: plist, manifest: manifest,
+                               enrolled: enrolled, inHoldList: inHoldList)
+    }
+
+    @Test func atCurrentWithAPreviousIsReady() {
+        let row = make(plist: plist(), manifest: twoSlots())
+        #expect(row.state == .ready)
+        #expect(row.note == "rolls back to 1.0")
+        #expect(row.storeBytes == 200)
+        #expect(row.previous?.source == .bundle)
+    }
+
+    @Test func inTheHoldListSaysItRollsBackNextCycle() {
+        let row = make(plist: plist(), manifest: twoSlots(), inHoldList: true)
+        #expect(row.state == .ready)
+        #expect(row.note.contains("on the next cycle"))
+    }
+
+    @Test func seededOnlyIsNotReady() {
+        var m = RollbackManifest()
+        _ = m.recordForwardInstall(entry("2.0", source: .seeded))
+        let row = make(plist: plist(), manifest: m)
+        #expect(row.state == .notReady)
+        #expect(row.note == "no previous version is kept yet")
+    }
+
+    @Test func noStoreOrNotInstalledIsNotReady() {
+        #expect(make(plist: plist(), manifest: nil).note == "no installer is kept yet")
+        #expect(make(plist: nil, manifest: twoSlots()).note == "not installed")
+        #expect(make(plist: nil, manifest: nil, inHoldList: true).note == "in RollbackHold but not installed")
+    }
+
+    @Test func heldShowsTheHoldAndNotesDriftAndRelease() {
+        var m = twoSlots()
+        m.hold = RollbackHoldState(version: "1.0", since: Date())
+        let held = make(plist: plist(installed: "1.0", latest: "3.0"), manifest: m, inHoldList: true)
+        #expect(held.state == .held)
+        #expect(held.hold?.version == "1.0")
+        #expect(held.latestVersion == "3.0")
+        #expect(held.note.isEmpty)
+
+        let drifted = make(plist: plist(installed: "3.0"), manifest: m, inHoldList: true)
+        #expect(drifted.note.contains("not the held version"))
+
+        let leaving = make(plist: plist(installed: "1.0"), manifest: m, inHoldList: false)
+        #expect(leaving.state == .held)
+        #expect(leaving.note.contains("released on the next cycle"))
+    }
+
+    @Test func gaveUpIsFailed() {
+        var m = twoSlots()
+        m.rollbackAttempt = RollbackAttempt(version: "1.0", failures: 3, lastDate: Date(), gaveUp: true)
+        let row = make(plist: plist(), manifest: m, inHoldList: true)
+        #expect(row.state == .failed)
+        #expect(row.note.contains("failed 3 time(s)"))
+    }
+
+    @Test func pkgLabelsAreIneligible() {
+        let row = make(plist: plist(type: "pkg"), manifest: nil)
+        #expect(row.state == .ineligible)
+        #expect(!row.note.isEmpty)
+    }
+
+    @Test func noLongerEnrolledIsNotReady() {
+        let row = make(plist: plist(), manifest: twoSlots(), enrolled: false)
+        #expect(row.state == .notReady)
+        #expect(row.note.contains("no longer in RollbackLabels"))
+    }
+
+    @Test func totalsCountEachState() {
+        var held = twoSlots()
+        held.hold = RollbackHoldState(version: "1.0", since: Date())
+        let report = RollbackStatusReport(rows: [
+            make(plist: plist(), manifest: twoSlots()),
+            make(plist: plist(installed: "1.0"), manifest: held, inHoldList: true),
+            make(plist: plist(), manifest: nil),
+        ], storeBytes: 400, capMB: 1000)
+        #expect(report.enrolledCount == 3)
+        #expect(report.readyLabels == ["app"])
+        #expect(report.heldLabels == ["app"])
+        let totals = report.totalsObject()
+        #expect(totals["storeBytes"] as? Int64 == 400)
+        #expect(totals["maxCacheMB"] as? Int == 1000)
+    }
+}
+
+// MARK: - Rollback history events (requires PATCHER_DATA_DIR)
+
+struct RollbackHistoryTests {
+
+    @Test func repeatsAreSkippedOnlyWhenAsked() throws {
+        let label = "test-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(at: StagedCache.labelDirectory(for: label)) }
+        let type = LabelHistoryEvent.EventType.rollbackSeedFailed
+        recordRollbackEvent(label: label, type: type, version: "2.0", detail: "download failed", skipIfRepeat: true)
+        recordRollbackEvent(label: label, type: type, version: "2.0", detail: "download failed", skipIfRepeat: true)
+        recordRollbackEvent(label: label, type: type, version: "2.0", detail: "Team ID verification failed", skipIfRepeat: true)
+        recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.heldVersionDrift,
+                            version: "1.0", fromVersion: "1.0", toVersion: "2.0")
+        recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.heldVersionDrift,
+                            version: "1.0", fromVersion: "1.0", toVersion: "2.0")
+        let events = try #require(LabelHistory.load(label: label)).events
+        #expect(events.filter { $0.type == type }.map(\.detail) == ["download failed", "Team ID verification failed"])
+        #expect(events.filter { $0.type == LabelHistoryEvent.EventType.heldVersionDrift }.count == 2)
+    }
+
+    @Test func historyWrittenBeforeDetailStillDecodes() throws {
+        let json = #"{"type":"applied","date":"2026-01-01T00:00:00Z","fromVersion":"1.0","toVersion":"2.0"}"#
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        let event = try d.decode(LabelHistoryEvent.self, from: Data(json.utf8))
+        #expect(event.detail == nil)
+        #expect(event.toVersion == "2.0")
+    }
+
+    @Test func webhookLogWrittenBeforeRollbacksStillDecodes() throws {
+        let json = #"{"logVersion":1,"periodStart":"x","lastUpdated":"x","stageFailures":[],"applyResults":[]}"#
+        let log = try JSONDecoder().decode(WebhookReportLog.self, from: Data(json.utf8))
+        #expect(log.rollbacks == nil)
+        #expect(log.isEmpty)
+    }
+}

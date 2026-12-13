@@ -853,18 +853,35 @@ extension Patcher {
                 default: break
                 }
             }
-            let failed = applyFailed + stageFailed + removalFailed
+            let rollbackEntries = log.rollbacks ?? []
+            let rollbackFailed = rollbackEntries.filter { $0.outcome == "failed" }.map {
+                WebhookLabelResult(label: $0.label, displayName: $0.displayName,
+                                   fromVersion: $0.fromVersion, toVersion: nil,
+                                   failureReason: "Rollback to \($0.toVersion ?? "?") failed: \($0.reason ?? "installation failed")")
+            }
+            var rollbacks = WebhookRollbackLines()
+            for entry in rollbackEntries {
+                switch entry.outcome {
+                case "rolledBack":
+                    rollbacks.rolledBack.append("\(entry.displayName) — \(entry.fromVersion ?? "?") → \(entry.toVersion ?? "?")")
+                case "released":
+                    rollbacks.released.append("\(entry.displayName) — was held at \(entry.fromVersion ?? "?")")
+                default: break
+                }
+            }
+            let failed = applyFailed + stageFailed + removalFailed + rollbackFailed
 
-            guard !successful.isEmpty || !failed.isEmpty || !removals.isEmpty else {
+            guard !successful.isEmpty || !failed.isEmpty || !removals.isEmpty || !rollbacks.isEmpty else {
                 Logger.log("ℹ️ Webhook report: no reportable events after filtering — skipping send.")
                 clearWebhookReportLog()
                 return
             }
 
-            Logger.log("📊 Webhook report: \(successful.count) applied, \(applyFailed.count) apply-failed, \(stageFailed.count) stage-failed (threshold \(threshold)×), \(removals.removed.count) removed, \(removals.wouldRemove.count) would-remove, \(removalFailed.count) removal-failed.")
+            Logger.log("📊 Webhook report: \(successful.count) applied, \(applyFailed.count) apply-failed, \(stageFailed.count) stage-failed (threshold \(threshold)×), \(removals.removed.count) removed, \(removals.wouldRemove.count) would-remove, \(removalFailed.count) removal-failed, \(rollbacks.rolledBack.count) rolled back, \(rollbackFailed.count) rollback-failed, \(rollbacks.released.count) released.")
 
             let device = collectWebhookDeviceInfo()
-            sendWebhooks(device: device, successful: successful, failed: failed, removals: removals, prefs: prefs)
+            sendWebhooks(device: device, successful: successful, failed: failed, removals: removals,
+                         rollbacks: rollbacks, prefs: prefs)
             clearWebhookReportLog()
         }
     }

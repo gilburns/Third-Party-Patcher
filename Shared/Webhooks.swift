@@ -98,6 +98,14 @@ struct WebhookRemovalLines {
     var isEmpty: Bool { removed.isEmpty && wouldRemove.isEmpty }
 }
 
+/// Rollback lines for the report, already worded ("Claude — 18.57950.1 → 18.35363.2").
+/// A failed rollback goes in the report's failed list instead.
+struct WebhookRollbackLines {
+    var rolledBack: [String] = []
+    var released: [String] = []
+    var isEmpty: Bool { rolledBack.isEmpty && released.isEmpty }
+}
+
 struct WebhookLabelResult {
     let label: String
     let displayName: String
@@ -214,6 +222,7 @@ func sendWebhooks(
     successful: [WebhookLabelResult],
     failed: [WebhookLabelResult],
     removals: WebhookRemovalLines = WebhookRemovalLines(),
+    rollbacks: WebhookRollbackLines = WebhookRollbackLines(),
     prefs: Preferences,
     title: String = "🔧 Third Party Patcher — Patch Report",
     forceTest: Bool = false
@@ -226,7 +235,7 @@ func sendWebhooks(
         switch featureLevel {
         case .disabled:                                        return
         case .failuresOnly where failed.isEmpty:               return
-        case .all where successful.isEmpty && failed.isEmpty && removals.isEmpty:  return
+        case .all where successful.isEmpty && failed.isEmpty && removals.isEmpty && rollbacks.isEmpty:  return
         default: break
         }
     }
@@ -245,7 +254,7 @@ func sendWebhooks(
     if !teamsURL.isEmpty,
        let data = buildTeamsPayload(device: device, attrs: attrs,
                                     successful: successful, failed: failed, removals: removals,
-                                    title: title, isTest: forceTest) {
+                                    rollbacks: rollbacks, title: title, isTest: forceTest) {
         Logger.log("📣 Sending Teams webhook…")
         postWebhook(url: teamsURL, jsonData: data)
     }
@@ -253,7 +262,7 @@ func sendWebhooks(
     if !slackURL.isEmpty,
        let data = buildSlackPayload(device: device, attrs: attrs,
                                     successful: successful, failed: failed, removals: removals,
-                                    title: title, isTest: forceTest) {
+                                    rollbacks: rollbacks, title: title, isTest: forceTest) {
         Logger.log("📣 Sending Slack webhook…")
         postWebhook(url: slackURL, jsonData: data)
     }
@@ -321,6 +330,7 @@ func sendSelfServiceWebhook(label: String, prefs: Preferences) {
     if !teamsURL.isEmpty,
        let data = buildTeamsPayload(device: device, attrs: attrs,
                                     successful: successful, failed: failed, removals: WebhookRemovalLines(),
+                                    rollbacks: WebhookRollbackLines(),
                                     title: title, isTest: false) {
         postWebhook(url: teamsURL, jsonData: data)
     }
@@ -328,6 +338,7 @@ func sendSelfServiceWebhook(label: String, prefs: Preferences) {
     if !slackURL.isEmpty,
        let data = buildSlackPayload(device: device, attrs: attrs,
                                     successful: successful, failed: failed, removals: WebhookRemovalLines(),
+                                    rollbacks: WebhookRollbackLines(),
                                     title: title, isTest: false) {
         postWebhook(url: slackURL, jsonData: data)
     }
@@ -391,6 +402,7 @@ private func buildTeamsPayload(
     successful: [WebhookLabelResult],
     failed: [WebhookLabelResult],
     removals: WebhookRemovalLines,
+    rollbacks: WebhookRollbackLines,
     title: String,
     isTest: Bool
 ) -> Data? {
@@ -476,7 +488,8 @@ private func buildTeamsPayload(
     }
 
     // Removal sections
-    for (heading, lines) in [("🗑️  Removed", removals.removed), ("🔎  Would Remove (report mode)", removals.wouldRemove)]
+    for (heading, lines) in [("🗑️  Removed", removals.removed), ("🔎  Would Remove (report mode)", removals.wouldRemove),
+                             ("↩️  Rolled Back", rollbacks.rolledBack), ("▶️  Released from Hold", rollbacks.released)]
     where !lines.isEmpty {
         body.append([
             "type": "Container",
@@ -523,6 +536,7 @@ private func buildSlackPayload(
     successful: [WebhookLabelResult],
     failed: [WebhookLabelResult],
     removals: WebhookRemovalLines,
+    rollbacks: WebhookRollbackLines,
     title: String,
     isTest: Bool
 ) -> Data? {
@@ -582,7 +596,8 @@ private func buildSlackPayload(
         ])
     }
 
-    for (heading, lines) in [("🗑️ Removed", removals.removed), ("🔎 Would Remove (report mode)", removals.wouldRemove)]
+    for (heading, lines) in [("🗑️ Removed", removals.removed), ("🔎 Would Remove (report mode)", removals.wouldRemove),
+                             ("↩️ Rolled Back", rollbacks.rolledBack), ("▶️ Released from Hold", rollbacks.released)]
     where !lines.isEmpty {
         blocks.append([
             "type": "section",
@@ -645,7 +660,24 @@ struct WebhookReportLog: Codable {
         let reason: String?
     }
 
-    var isEmpty: Bool { stageFailures.isEmpty && applyResults.isEmpty && (removals ?? []).isEmpty }
+    /// Rollbacks, failed rollbacks and releases (RollbackHold). Optional so older logs
+    /// still decode.
+    var rollbacks: [RollbackResult]? = nil
+
+    struct RollbackResult: Codable {
+        let date: String
+        let label: String
+        let displayName: String
+        /// rolledBack, failed or released
+        let outcome: String
+        let fromVersion: String?
+        let toVersion: String?
+        let reason: String?
+    }
+
+    var isEmpty: Bool {
+        stageFailures.isEmpty && applyResults.isEmpty && (removals ?? []).isEmpty && (rollbacks ?? []).isEmpty
+    }
 
     static func empty() -> WebhookReportLog {
         let now = ISO8601DateFormatter().string(from: Date())
@@ -697,6 +729,19 @@ func appendWebhookRemoval(label: String, displayName: String, path: String,
         date: ISO8601DateFormatter().string(from: Date()),
         label: label, displayName: displayName, path: path,
         outcome: outcome.rawValue, reason: reason
+    )]
+    log.lastUpdated = ISO8601DateFormatter().string(from: Date())
+    saveWebhookReportLog(log)
+}
+
+/// Records a rollback for the report: `outcome` is rolledBack, failed or released.
+func appendWebhookRollback(label: String, displayName: String, outcome: String,
+                           fromVersion: String?, toVersion: String?, reason: String? = nil) {
+    var log = loadWebhookReportLog()
+    log.rollbacks = (log.rollbacks ?? []) + [WebhookReportLog.RollbackResult(
+        date: ISO8601DateFormatter().string(from: Date()),
+        label: label, displayName: displayName, outcome: outcome,
+        fromVersion: fromVersion, toVersion: toVersion, reason: reason
     )]
     log.lastUpdated = ISO8601DateFormatter().string(from: Date())
     saveWebhookReportLog(log)

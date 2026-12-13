@@ -147,6 +147,9 @@ struct StatusReporter {
         }
         print(" \(powerLine())")
         print(" \(networkLine())")
+        if let rollback = rollbackLine() {
+            print(" \(rollback)")
+        }
         print(String(repeating: "═", count: w))
         print(" \(col("Phase", 7))  \(col("Last Run", 21))  \(col("Interval", 10))  Next Run")
         print(String(repeating: "─", count: w))
@@ -269,6 +272,9 @@ struct StatusReporter {
         }
         out["network"] = nd
 
+        // Rollback store totals (RollbackLabels / RollbackHold)
+        out["rollback"] = prefs.rollbackStatusReport().totalsObject()
+
         return out
     }
 
@@ -318,6 +324,14 @@ struct StatusReporter {
     }
 
     /// Phases the current power state would block, in phase order.
+    /// "Rollback: 3 enrolled, 2 ready, 1 held, 840 MB kept", or nil when nothing is enrolled.
+    private func rollbackLine() -> String? {
+        let r = prefs.rollbackStatusReport()
+        guard r.enrolledCount > 0 else { return nil }
+        let kept = ByteCountFormatter.string(fromByteCount: r.storeBytes, countStyle: .file)
+        return "Rollback: \(r.enrolledCount) enrolled, \(r.readyLabels.count) ready, \(r.heldLabels.count) held, \(kept) kept"
+    }
+
     private func batteryBlockedPhases() -> [GatedPhase] {
         GatedPhase.allCases.filter {
             power.blockReason(for: $0, allowedOnBattery: prefs.batteryAllowedPhases,

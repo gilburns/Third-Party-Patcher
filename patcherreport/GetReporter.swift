@@ -2,7 +2,7 @@
 //  GetReporter.swift
 //  patcherreport
 //
-//  patcherreport get <key> [--from summary|pending|delayed|deferrals|broken|deadline|removals] [--days N]
+//  patcherreport get <key> [--from summary|pending|delayed|deferrals|broken|deadline|removals|rollback] [--days N]
 //
 //  Prints a single scalar value from one of the JSON report payloads, with no
 //  quoting or wrapping. Intended for Jamf Extension Attributes and other scripts
@@ -27,7 +27,7 @@ struct GetReporter {
     let source: String
     let days:   Int?
 
-    static let validSources = ["summary", "pending", "delayed", "deferrals", "broken", "deadline", "removals"]
+    static let validSources = ["summary", "pending", "delayed", "deferrals", "broken", "deadline", "removals", "rollback"]
 
     func run(to path: String?) {
         let ctx = ReportContext()
@@ -48,6 +48,8 @@ struct GetReporter {
             object = DeadlineSummary(ctx, pendingItems: buildPendingItems(ctx)).jsonObject()
         case "removals":
             object = RemovalsReporter(days: days ?? 30, format: .json).jsonObject(ctx)
+        case "rollback":
+            object = RollbackReporter(format: .json).jsonObject(ctx)
         default:
             fputs("patcherreport: unknown --from source '\(source)' (expected \(Self.validSources.joined(separator: ", ")))\n", stderr)
             exit(1)
