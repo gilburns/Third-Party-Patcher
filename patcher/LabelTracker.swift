@@ -2,18 +2,23 @@
 //  LabelTracker.swift
 //  patcher
 //
-//  Fallback to Installomator-Tracker data for labels that fail to resolve locally.
+//  Installomator-Tracker data: used in place of running a label during scans, and as a
+//  fallback for labels that fail to resolve locally.
 //
 
+import CryptoKit
 import Foundation
 
-/// Reads Installomator-Tracker's `label_status.json` — the latest appNewVersion and
-/// downloadURL its hourly GitHub Actions run resolved for every Installomator label —
-/// and uses it when a label fails to resolve locally.
+/// Reads Installomator-Tracker's `label_status.json` — the values its hourly GitHub Actions
+/// run resolved for every Installomator label — and uses them two ways:
 ///
-/// Tracker values are a hint, not a trust decision: they are only used when the tracker's
-/// name, type and expectedTeamID match the local label, and staging still verifies every
-/// download against the local label's Team ID and extracts the real version from it.
+/// - Scans use them instead of running a label when the tracker resolved the very same label
+///   file (matching `labelSHA256`) within the last few hours, and nothing about the label
+///   depends on this Mac (see `scanOutput`).
+/// - A label that fails to resolve locally falls back to them (see `fallbackOutput`).
+///
+/// Tracker values are a hint, not a trust decision: staging still verifies every download
+/// against the label's Team ID and extracts the real version from it.
 enum LabelTracker {
 
     struct Entry {
@@ -26,16 +31,33 @@ enum LabelTracker {
         let downloadURLi386: String
         let status: String
         let timeStamp: String
+        // schemaVersion 2 fields; empty, nil or false in older tracker files.
+        let checkedAt: Date?
+        let labelSHA256: String
+        let appNameI386: String?
+        let appNewVersionI386: String
+        let i386Error: String
+        let signedURL: Bool
+        let osVersionDependent: Bool
+        /// The label's full record, for building script output from it.
+        let raw: [String: Any]
 
         /// The tracker resolved this label to a version and an absolute http(s) URL.
         /// http is fine here: every download is upgraded to https (see httpsUpgraded).
         var resolved: Bool {
-            guard status == "success", !appNewVersion.isEmpty,
-                  let url = URL(string: downloadURL),
-                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-                  !(url.host ?? "").isEmpty else { return false }
-            return true
+            guard status == "success", !appNewVersion.isEmpty else { return false }
+            return LabelTracker.isDownloadURL(downloadURL)
         }
+    }
+
+    /// True for an absolute http(s) URL that names something on its host. A bare host
+    /// ("https://github.com/") is never a download: older tracker files carry them for
+    /// labels whose downloadURLFromGit lookup came back empty.
+    static func isDownloadURL(_ string: String) -> Bool {
+        guard let components = URLComponents(string: string),
+              ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
+              !(components.host ?? "").isEmpty else { return false }
+        return !["", "/"].contains(components.path) || components.query != nil
     }
 
     /// Keys every label run outputs and processScriptData requires.
@@ -48,6 +70,9 @@ enum LabelTracker {
 
     /// Tracker files whose `generatedAt` is older than this are ignored as stale.
     private static let maxGeneratedAge: TimeInterval = 48 * 3600
+    /// Scans use a label's tracker values only if the tracker resolved it this recently.
+    /// The tracker runs hourly, so this allows for a few missed runs.
+    private static let maxCheckedAge: TimeInterval = 6 * 3600
     /// A cached copy is used when the tracker can't be reached, if fetched within this window.
     private static let maxCacheAge: TimeInterval = 24 * 3600
 
@@ -57,9 +82,12 @@ enum LabelTracker {
         cacheMetaURL: AppConstants.patcherConfigFolderURL.appendingPathComponent("label_tracker_meta.plist"),
         maxCacheAge: maxCacheAge)
 
-    /// Entries keyed by label, loaded on first use (once per process). Nil when the
-    /// fallback is disabled or no usable tracker data could be loaded.
+    /// Entries keyed by label, loaded on first use (once per process). Nil when both the
+    /// fallback and scan use are disabled, or no usable tracker data could be loaded.
     private static let entries: [String: Entry]? = load()
+
+    private static let fallbackEnabled = Preferences().labelTrackerFallbackEnabled
+    private static let scanEnabled = Preferences().labelTrackerScanEnabled
 
     // MARK: - Queries
 
@@ -80,9 +108,100 @@ enum LabelTracker {
     /// tracker currently resolves it, so its local failure may have been transient.
     /// Never true for managed labels or when the fallback is disabled.
     static func shouldRetryBrokenLabel(_ label: String) -> Bool {
+        guard fallbackEnabled else { return false }
         let managed = AppConstants.managedLabelsFolderURL.appendingPathComponent("\(label).sh")
         guard !FileManager.default.fileExists(atPath: managed.path) else { return false }
-        return resolvedEntry(for: label) != nil   // entries is nil when the fallback is disabled
+        return resolvedEntry(for: label) != nil
+    }
+
+    // MARK: - Scans
+
+    /// Returns label output built from tracker values, to use instead of running the label,
+    /// or nil when the label must run locally. Logs why when it must.
+    ///
+    /// Used only when the tracker resolved this exact label file — its SHA-256 matches the
+    /// local file, which also covers managed labels and labels from another GitHub repo —
+    /// successfully, within `maxCheckedAge`, and the values can't depend on this Mac:
+    /// - no appCustomVersion: it detects the installed version, so it must run here
+    /// - no macOS version check: the tracker resolves as the newest macOS
+    /// - no expiring signed download URL
+    /// - on Intel, the tracker's Intel pass succeeded
+    static func scanOutput(label: String, labelFileURL: URL) -> [String: Any]? {
+        guard scanEnabled, let entries else { return nil }
+        return scanOutput(label: label, labelFileURL: labelFileURL, entry: entries[label])
+    }
+
+    /// The decision behind scanOutput(label:labelFileURL:), for a given entry and time.
+    static func scanOutput(label: String, labelFileURL: URL, entry: Entry?,
+                           now: Date = Date()) -> [String: Any]? {
+        func runLocally(_ reason: String) -> [String: Any]? {
+            Logger.log("ℹ️ \(label): running the label locally — \(reason)")
+            return nil
+        }
+
+        guard let entry else { return runLocally("not in Installomator-Tracker data") }
+        guard entry.status == "success" else { return runLocally("Installomator-Tracker status: \(entry.status)") }
+        guard !entry.labelSHA256.isEmpty else { return runLocally("Installomator-Tracker data has no label hash") }
+        guard let localHash = sha256(of: labelFileURL) else { return runLocally("could not read the label file") }
+        guard localHash == entry.labelSHA256 else { return runLocally("label file differs from Installomator-Tracker's copy") }
+        guard let checkedAt = entry.checkedAt else { return runLocally("Installomator-Tracker has no recent check") }
+        let age = now.timeIntervalSince(checkedAt)
+        guard age < maxCheckedAge else {
+            return runLocally("Installomator-Tracker last resolved it \(ISO8601DateFormatter().string(from: checkedAt))")
+        }
+        guard ((entry.raw["appCustomVersion"] as? String) ?? "").isEmpty else {
+            return runLocally("uses appCustomVersion to detect the installed version")
+        }
+        guard !entry.osVersionDependent else { return runLocally("checks the macOS version") }
+        guard !entry.signedURL else { return runLocally("download URL is signed and expires") }
+
+        var appName = entry.raw["appName"] as? String
+        var appNewVersion = entry.appNewVersion
+        var downloadURL = entry.downloadURL
+        #if arch(x86_64)
+        guard entry.i386Error.isEmpty else {
+            return runLocally("Installomator-Tracker could not resolve it for Intel (\(entry.i386Error))")
+        }
+        if let i386 = entry.appNameI386 { appName = i386 }
+        if !entry.appNewVersionI386.isEmpty { appNewVersion = entry.appNewVersionI386 }
+        if !entry.downloadURLi386.isEmpty { downloadURL = entry.downloadURLi386 }
+        #endif
+        guard !appNewVersion.isEmpty, isDownloadURL(downloadURL) else {
+            return runLocally("Installomator-Tracker values are incomplete")
+        }
+
+        // Build the same dictionary process_label.sh outputs. The tracker keeps CLIArguments
+        // as an array; the local script passes "$CLIArguments", which zsh joins with spaces.
+        var output: [String: Any] = [:]
+        for key in scriptOutputKeys {
+            switch (key, entry.raw[key]) {
+            case ("blockingProcesses", let value as [String]):
+                output[key] = value
+            case ("blockingProcesses", let value as String):
+                output[key] = value.isEmpty ? [] : [value]
+            case (_, let value as [String]):
+                output[key] = value.joined(separator: " ")
+            case (_, let value as String):
+                output[key] = value
+            default:
+                return runLocally("Installomator-Tracker entry has no \(key)")
+            }
+        }
+        output["appName"] = appName ?? ""
+        output["appNewVersion"] = appNewVersion
+        output["downloadURL"] = downloadURL
+        output["timeStamp"] = ISO8601DateFormatter().string(from: now)
+        output["resolvedVia"] = "tracker"
+        output["trackerTimeStamp"] = ISO8601DateFormatter().string(from: checkedAt)
+
+        Logger.log("🛰️ \(label): using Installomator-Tracker values checked \(Int(age / 60)) min ago — \(appNewVersion) (\(downloadURL))")
+        return output
+    }
+
+    /// Hex SHA-256 of a file's contents, or nil if it can't be read.
+    private static func sha256(of url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - Fallback
@@ -99,7 +218,7 @@ enum LabelTracker {
     static func fallbackOutput(label: String, labelFileURL: URL,
                                result: ZshScriptRunner.ScriptResult,
                                localOutput: [String: Any]?) -> [String: Any]? {
-        guard Preferences().labelTrackerFallbackEnabled else { return nil }
+        guard fallbackEnabled else { return nil }
 
         if labelFileURL.path.hasPrefix(AppConstants.managedLabelsFolderURL.path) {
             Logger.log("ℹ️ \(label) is a managed label — Installomator-Tracker fallback not used")
@@ -184,22 +303,22 @@ enum LabelTracker {
 
     private static func load() -> [String: Entry]? {
         let prefs = Preferences()
-        guard prefs.labelTrackerFallbackEnabled else {
-            Logger.log("ℹ️ Installomator-Tracker fallback disabled (LabelTrackerFallbackEnabled = false)")
+        guard prefs.labelTrackerFallbackEnabled || prefs.labelTrackerScanEnabled else {
+            Logger.log("ℹ️ Installomator-Tracker disabled (LabelTrackerFallbackEnabled and LabelTrackerScanEnabled = false)")
             return nil
         }
         let urlString = prefs.labelTrackerURL
         guard let url = URL(string: urlString), url.scheme?.lowercased() == "https" else {
-            Logger.log("⚠️ LabelTrackerURL is not a valid https URL — Installomator-Tracker fallback disabled")
+            Logger.log("⚠️ LabelTrackerURL is not a valid https URL — Installomator-Tracker disabled")
             return nil
         }
 
         guard let data = download.fetch(url: url) else {
-            Logger.log("⚠️ Installomator-Tracker fallback unavailable for this run")
+            Logger.log("⚠️ Installomator-Tracker data unavailable for this run")
             return nil
         }
         guard let entries = parse(data) else {
-            Logger.log("⚠️ Installomator-Tracker data could not be parsed — fallback disabled for this run")
+            Logger.log("⚠️ Installomator-Tracker data could not be parsed — not used this run")
             return nil
         }
         let resolvedCount = entries.values.filter(\.resolved).count
@@ -220,7 +339,7 @@ enum LabelTracker {
             if let generated = object["generatedAt"] as? String,
                let date = ISO8601DateFormatter().date(from: generated),
                Date().timeIntervalSince(date) > maxGeneratedAge {
-                Logger.log("⚠️ Installomator-Tracker data was generated \(generated) — too old, fallback not used")
+                Logger.log("⚠️ Installomator-Tracker data was generated \(generated) — too old, not used")
                 return [:]
             }
             items = array
@@ -228,6 +347,7 @@ enum LabelTracker {
             return nil
         }
 
+        let iso = ISO8601DateFormatter()
         var entries: [String: Entry] = [:]
         for item in items {
             func string(_ key: String) -> String { (item[key] as? String) ?? "" }
@@ -238,7 +358,15 @@ enum LabelTracker {
                                    appNewVersion: string("appNewVersion"),
                                    downloadURL: string("downloadURL"),
                                    downloadURLi386: string("downloadURLi386"),
-                                   status: string("status"), timeStamp: string("timeStamp"))
+                                   status: string("status"), timeStamp: string("timeStamp"),
+                                   checkedAt: iso.date(from: string("checkedAt")),
+                                   labelSHA256: string("labelSHA256").lowercased(),
+                                   appNameI386: item["appNameI386"] as? String,
+                                   appNewVersionI386: string("appNewVersionI386"),
+                                   i386Error: string("i386Error"),
+                                   signedURL: item["signedURL"] as? Bool ?? false,
+                                   osVersionDependent: item["osVersionDependent"] as? Bool ?? false,
+                                   raw: item)
         }
         return entries
     }

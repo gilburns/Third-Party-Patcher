@@ -212,6 +212,7 @@ During a profile replacement, the system updates payloads with the same 'Payload
 					<string>OptionalLabels</string>
 					<string>GitHubToken</string>
 					<string>LabelTrackerFallbackEnabled</string>
+					<string>LabelTrackerScanEnabled</string>
 					<string>LabelTrackerURL</string>
 				</array>
 				<key>App Removal</key>
@@ -1619,9 +1620,25 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<key>pfm_app_min</key>
 			<string>2.0.0</string>
 			<key>pfm_default</key>
+			<true/>
+			<key>pfm_description</key>
+			<string>When 'true', scans use the values Installomator-Tracker resolved for a label instead of running the label, when the tracker resolved the same label file (matching SHA-256) within the last 6 hours. Labels that depend on the Mac they run on still run locally: labels with 'appCustomVersion', labels that check the macOS version, labels with an expiring signed download URL, and on Intel Macs, labels the tracker could not resolve for Intel. Managed labels and labels from another GitHub repository use the tracker only when the file is identical to the tracker's copy. Staging still re-runs a label locally when a download needs a fresh URL.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Preference-Keys#installomator-tracker-fallback</string>
+			<key>pfm_name</key>
+			<string>LabelTrackerScanEnabled</string>
+			<key>pfm_title</key>
+			<string>Label Tracker Scan Enabled</string>
+			<key>pfm_type</key>
+			<string>boolean</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_default</key>
 			<string>https://raw.githubusercontent.com/gilburns/Installomator-Tracker/main/label_status.json</string>
 			<key>pfm_description</key>
-			<string>URL of the Installomator-Tracker 'label_status.json' file used by 'LabelTrackerFallbackEnabled'. Change it to use a fork of the tracker or an internal mirror. Must be https.</string>
+			<string>URL of the Installomator-Tracker 'label_status.json' file used by 'LabelTrackerFallbackEnabled' and 'LabelTrackerScanEnabled'. Change it to use a fork of the tracker or an internal mirror. Must be https.</string>
 			<key>pfm_documentation_url</key>
 			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Preference-Keys#installomator-tracker-fallback</string>
 			<key>pfm_name</key>
