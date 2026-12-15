@@ -407,10 +407,11 @@ struct Preferences {
 
     /// When true (the default), scans use Installomator-Tracker's values for a label instead
     /// of running it, when the tracker resolved the same label file (matching SHA-256) within
-    /// the last few hours and the label doesn't depend on this Mac: no appCustomVersion, no
-    /// macOS version check, no expiring signed URL, and on Intel a successful Intel pass.
-    /// Every other label runs locally as before. Staging still re-runs labels locally when
-    /// a download needs a fresh URL.
+    /// the last few hours and the label doesn't depend on this Mac: no macOS version check,
+    /// no expiring signed URL, and on Intel a successful Intel pass. A label with an
+    /// appCustomVersion function runs only that function locally. Every other label runs
+    /// locally as before. Staging still re-runs labels locally when a download needs a
+    /// fresh URL.
     var labelTrackerScanEnabled: Bool {
         prefs["LabelTrackerScanEnabled"] as? Bool ?? true
     }
