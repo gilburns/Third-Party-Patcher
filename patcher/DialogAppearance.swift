@@ -18,8 +18,8 @@ func resolveDialogIcon(prefs: Preferences) -> String {
     if !explicit.isEmpty { return explicit }
     if let composed = composedComputerIcon() { return composed }
     return hasBattery
-        ? "SF=laptopcomputer.and.arrow.down,weight=regular,palette=gray,red"
-        : "SF=desktopcomputer.and.arrow.down,weight=regular,palette=gray,red"
+        ? "SF=laptopcomputer.trianglebadge.exclamationmark,weight=regular,palette=gray,red"
+        : "SF=desktopcomputer.trianglebadge.exclamationmark,weight=regular,palette=gray,red"
 }
 
 /// Composes a PNG icon from the system's hardware-accurate computer image
@@ -56,10 +56,10 @@ func composedComputerIcon() -> String? {
 
     // Red download arrow centered at the top — plain arrow, no circle background
     let badgeSz   = sz * 0.40
-    let badgeRect = NSRect(x: (sz - badgeSz) / 2, y: sz - badgeSz * 1.5, width: badgeSz, height: badgeSz)
+    let badgeRect = NSRect(x: (sz - badgeSz) / 2, y: sz - badgeSz * 1.83, width: badgeSz, height: badgeSz)
     let symConfig = NSImage.SymbolConfiguration(pointSize: badgeSz * 0.5, weight: .medium)
         .applying(NSImage.SymbolConfiguration(hierarchicalColor: .systemRed))
-    if let arrow = NSImage(systemSymbolName: "arrow.down",
+    if let arrow = NSImage(systemSymbolName: "plus.arrow.trianglehead.clockwise",
                            accessibilityDescription: nil)?
         .withSymbolConfiguration(symConfig) {
         arrow.draw(in: badgeRect, from: .zero, operation: .sourceOver, fraction: 1.0)
