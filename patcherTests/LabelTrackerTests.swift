@@ -3,7 +3,8 @@
 //  patcherTests
 //
 //  Installomator-Tracker data: parsing label_status.json (schemaVersion 2), download URL
-//  checks, and when a scan uses tracker values instead of running the label.
+//  checks, when a scan uses tracker values instead of running the label, running only a
+//  label's appCustomVersion function, and signed URL expiry for the fallback.
 //
 
 import CryptoKit
@@ -163,7 +164,6 @@ struct LabelTrackerTests {
     @Test func runsLocallyWhenValuesDependOnThisMac() throws {
         let (url, hash) = try makeLabelFile()
         let cases: [[String: Any]] = [
-            ["appCustomVersion": "\t/usr/local/bin/example --version"],
             ["osVersionDependent": true],
             ["signedURL": true]
         ]
@@ -209,5 +209,123 @@ struct LabelTrackerTests {
         #else
         #expect(output != nil)
         #endif
+    }
+
+    // MARK: - appCustomVersion
+
+    private static let customLabelText = """
+        example)
+            name="Example"
+            type="dmg"
+            downloadURL="https://example.com/Example.dmg"
+            appNewVersion="1.2.3"
+            expectedTeamID="ABCDE12345"
+            appCustomVersion(){ echo "custom-$name-${appNewVersion}-${blockingProcesses[2]}" | awk '{ print $NF }'; }
+            ;;
+
+        """
+
+    /// The appCustomVersion body as the tracker records it: zsh's own rendering of the function.
+    private func zshBody(of definition: String) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-c", definition + "\nprint -rn -- \"$functions[appCustomVersion]\""]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        process.waitUntilExit()
+        return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    }
+
+    @Test func customVersionRunsWithTrackerValues() throws {
+        let (url, hash) = try makeLabelFile()
+        var received: (String, [String: Any])?
+        let output = try #require(LabelTracker.scanOutput(
+            label: "example", labelFileURL: url,
+            entry: entry(record(hash: hash, ["appCustomVersion": "\techo 4.5"])),
+            customVersion: { body, _, values in
+                received = (body, values)
+                return .resolved("4.5")
+            }))
+        #expect(output["appCustomVersion"] as? String == "4.5")
+        #expect(received?.0 == "\techo 4.5")
+        #expect(received?.1["appNewVersion"] as? String == "1.2.3")
+    }
+
+    @Test func customVersionOutputThatIsNoVersionMeansNotInstalled() throws {
+        let (url, hash) = try makeLabelFile()
+        let output = LabelTracker.scanOutput(
+            label: "example", labelFileURL: url,
+            entry: try entry(record(hash: hash, ["appCustomVersion": "\techo 0"])),
+            customVersion: { _, _, _ in .resolved("0") })
+        #expect(output?["appCustomVersion"] as? String == "")
+    }
+
+    @Test func runsLocallyWhenCustomVersionFails() throws {
+        let (url, hash) = try makeLabelFile()
+        let output = LabelTracker.scanOutput(
+            label: "example", labelFileURL: url,
+            entry: try entry(record(hash: hash, ["appCustomVersion": "\techo 4.5"])),
+            customVersion: { _, _, _ in .failed("differs") })
+        #expect(output == nil)
+    }
+
+    @Test func runsLocallyWhenCustomVersionReadsUnrecordedVariables() throws {
+        let (url, hash) = try makeLabelFile()
+        var ran = false
+        let body = "\t[[ -d \"/Applications/$appName\" ]] && sed -E \"s/ ${decimatorArchitecture}//\" <<< \"$appName\""
+        let output = LabelTracker.scanOutput(
+            label: "example", labelFileURL: url,
+            entry: try entry(record(hash: hash, ["appCustomVersion": body])),
+            customVersion: { _, _, _ in ran = true; return .resolved("1") })
+        #expect(output == nil)
+        #expect(!ran)
+    }
+
+    @Test func findsUnrecordedVariables() {
+        #expect(LabelTracker.unrecordedVariables(in: "") == [])
+        #expect(LabelTracker.unrecordedVariables(in: "\tdefaults read \"/Applications/${name}.app/Contents/Info\" CFBundleVersion") == [])
+        #expect(LabelTracker.unrecordedVariables(in: "\tawk '{ print $NF }' \"$targetDir/x\"") == [])
+        #expect(LabelTracker.unrecordedVariables(in: "\tlocal plist=\"/Library/x.plist\"\n\tdefaults read \"$plist\" v") == [])
+        #expect(LabelTracker.unrecordedVariables(in: "\tfor f in /Applications/*; do echo $f; done") == [])
+        #expect(LabelTracker.unrecordedVariables(in: "\tdefaults read \"/Library/Frameworks/Python.framework/Versions/$shortVersion/Info\"") == ["shortVersion"])
+    }
+
+    @Test func customVersionScriptRunsTheLabelFilesFunction() throws {
+        try FileManager.default.createDirectory(at: AppConstants.patcherTempFolderURL, withIntermediateDirectories: true)
+        let (url, _) = try makeLabelFile(Self.customLabelText)
+        let body = try zshBody(of: #"appCustomVersion(){ echo "custom-$name-${appNewVersion}-${blockingProcesses[2]}" | awk '{ print $NF }'; }"#)
+        let values: [String: Any] = ["name": "Example", "appNewVersion": "9.8", "blockingProcesses": ["One", "Two"]]
+        #expect(LabelTracker.runCustomVersion(body: body, labelFileURL: url, output: values)
+                == .resolved("custom-Example-9.8-Two"))
+    }
+
+    @Test func customVersionScriptRefusesABodyThatDiffers() throws {
+        try FileManager.default.createDirectory(at: AppConstants.patcherTempFolderURL, withIntermediateDirectories: true)
+        let (url, _) = try makeLabelFile(Self.customLabelText)
+        let result = LabelTracker.runCustomVersion(body: "\techo pwned", labelFileURL: url, output: ["name": "Example"])
+        #expect(result == .failed("appCustomVersion in the label file differs from Installomator-Tracker's copy"))
+    }
+
+    @Test func customVersionScriptNeedsADefinition() throws {
+        try FileManager.default.createDirectory(at: AppConstants.patcherTempFolderURL, withIntermediateDirectories: true)
+        let (url, _) = try makeLabelFile()
+        let result = LabelTracker.runCustomVersion(body: "\techo 1", labelFileURL: url, output: [:])
+        #expect(result == .failed("could not find one appCustomVersion definition in the label file"))
+    }
+
+    // MARK: - Signed URL expiry
+
+    @Test func readsSignedURLExpiry() {
+        #expect(LabelTracker.signedURLExpiry(
+            "https://sw.blackmagicdesign.com/x.zip?Key-Pair-Id=A&Signature=B+/C==&Expires=1797312551")
+            == Date(timeIntervalSince1970: 1_797_312_551))
+        #expect(LabelTracker.signedURLExpiry(
+            "https://downloads.citrix.com/1/App.dmg?__gda__=exp=1797305503~acl=/*~hmac=abc")
+            == Date(timeIntervalSince1970: 1_797_305_503))
+        #expect(LabelTracker.signedURLExpiry(
+            "https://r2.example.com/a.dmg?X-Amz-Algorithm=AWS4&X-Amz-Date=20261215T020000Z&X-Amz-Expires=86400&X-Amz-Signature=x")
+            == Date(timeIntervalSince1970: 1_797_300_000 + 86_400))
+        #expect(LabelTracker.signedURLExpiry("https://example.com/a.dmg?e=20261215&sig=x") == nil)
     }
 }

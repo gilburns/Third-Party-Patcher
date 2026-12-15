@@ -532,6 +532,77 @@ fi
 printf '%s\\n' "$json_output" | LC_ALL=C.UTF-8 tr -d '\r'
 """
 
+    /// Runs only a label's appCustomVersion function, for a scan that takes the label's
+    /// other values from Installomator-Tracker instead of running the whole label.
+    ///
+    /// Argument: the label file. Environment: PATCHER_TRACKER_BODY, the function body the
+    /// tracker recorded; PATCHER_LABEL_KEYS, the label variables passed as
+    /// PATCHER_LABEL_<variable>. Prints the installed version (empty when not installed).
+    ///
+    /// The function comes from the local label file, never from the tracker's data, and
+    /// runs only if zsh reads it the same as the tracker's copy. Exit statuses: 2 no label
+    /// file, 3 no single appCustomVersion definition, 4 the definition could not be read,
+    /// 5 it differs from the tracker's copy.
+    static let customVersionZsh = #"""
+#!/bin/zsh
+
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin"
+export LANG="en_US.UTF-8"
+exec 2>/dev/null
+
+printlog() { :; }
+
+# Installomator's runAsUser and a reduced cleanupAndExit, as in process_label.sh.
+runAsUser() {
+    if [[ $currentUser != "loginwindow" ]]; then
+        uid=$(id -u "$currentUser")
+        launchctl asuser $uid sudo -u $currentUser "$@"
+    fi
+}
+cleanupAndExit() { exit "${1:-1}"; }
+
+labelFile="$1"
+[[ -f "$labelFile" ]] || exit 2
+expectedBody="$PATCHER_TRACKER_BODY"
+unset PATCHER_TRACKER_BODY
+
+# Find the one appCustomVersion definition in the label file.
+content=$(<"$labelFile")
+rest="${content#*appCustomVersion\(\)}"
+[[ "$rest" != "$content" ]] || exit 3
+[[ "${rest#*appCustomVersion\(\)}" == "$rest" ]] || exit 3
+[[ "${rest#"${rest%%[![:space:]]*}"}" == "{"* ]] || exit 4
+
+# The definition ends at the first closing brace where it parses as a whole. Defining
+# the function doesn't run it; an eval that fails to parse runs nothing.
+unfunction appCustomVersion 2>/dev/null
+for (( i = 1; i <= ${#rest}; i++ )); do
+    [[ "${rest[i]}" == "}" ]] || continue
+    if eval "appCustomVersion()${rest[1,i]}" && (( $+functions[appCustomVersion] )); then
+        break
+    fi
+done
+(( $+functions[appCustomVersion] )) || exit 4
+[[ "$functions[appCustomVersion]" == "$expectedBody" ]] || exit 5
+
+# Set up as process_label.sh does, with the label's variables as the tracker resolved them.
+currentUser=$(scutil <<< "show State:/Users/ConsoleUser" | awk '/Name :/ { print $3 }')
+autoload is-at-least
+installedOSversion=$(sw_vers -productVersion)
+label=$labelFile:t:r
+INSTALL="force"
+for key in ${=PATCHER_LABEL_KEYS}; do
+    variable="PATCHER_LABEL_$key"
+    typeset -g -- "$key=${(P)variable}"
+    unset -- "$variable"
+done
+blockingProcesses=( ${(f)blockingProcesses} )
+
+resolvedCustomVersion=$(appCustomVersion) || resolvedCustomVersion=""
+printf '%s' "$resolvedCustomVersion"
+exit 0
+"""#
+
     // MARK: - Ingnored Label Types
 
     static let googleDriveLabels: String = "googledrive googledrivebackupandsync"

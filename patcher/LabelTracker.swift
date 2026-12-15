@@ -14,7 +14,8 @@ import Foundation
 ///
 /// - Scans use them instead of running a label when the tracker resolved the very same label
 ///   file (matching `labelSHA256`) within the last few hours, and nothing about the label
-///   depends on this Mac (see `scanOutput`).
+///   depends on this Mac (see `scanOutput`). A label with an appCustomVersion function
+///   runs only that function here, with the tracker's values for the rest of the label.
 /// - A label that fails to resolve locally falls back to them (see `fallbackOutput`).
 ///
 /// Tracker values are a hint, not a trust decision: staging still verifies every download
@@ -122,18 +123,33 @@ enum LabelTracker {
     /// Used only when the tracker resolved this exact label file — its SHA-256 matches the
     /// local file, which also covers managed labels and labels from another GitHub repo —
     /// successfully, within `maxCheckedAge`, and the values can't depend on this Mac:
-    /// - no appCustomVersion: it detects the installed version, so it must run here
     /// - no macOS version check: the tracker resolves as the newest macOS
     /// - no expiring signed download URL
     /// - on Intel, the tracker's Intel pass succeeded
+    ///
+    /// A label with an appCustomVersion function detects the installed version, so that
+    /// function still runs here (see `runCustomVersion`), unless it reads label variables
+    /// the tracker doesn't record.
     static func scanOutput(label: String, labelFileURL: URL) -> [String: Any]? {
         guard scanEnabled, let entries else { return nil }
         return scanOutput(label: label, labelFileURL: labelFileURL, entry: entries[label])
     }
 
+    /// Result of running a label's appCustomVersion function on its own.
+    enum CustomVersionResult: Equatable {
+        /// The installed version; empty when the app isn't installed.
+        case resolved(String)
+        /// Why the function couldn't run this way, so the whole label runs instead.
+        case failed(String)
+    }
+
+    /// Runs a label's appCustomVersion function. Arguments: the tracker's function body,
+    /// the label file, and the label's output values.
+    typealias CustomVersionRunner = (String, URL, [String: Any]) -> CustomVersionResult
+
     /// The decision behind scanOutput(label:labelFileURL:), for a given entry and time.
-    static func scanOutput(label: String, labelFileURL: URL, entry: Entry?,
-                           now: Date = Date()) -> [String: Any]? {
+    static func scanOutput(label: String, labelFileURL: URL, entry: Entry?, now: Date = Date(),
+                           customVersion: CustomVersionRunner = runCustomVersion) -> [String: Any]? {
         func runLocally(_ reason: String) -> [String: Any]? {
             Logger.log("ℹ️ \(label): running the label locally — \(reason)")
             return nil
@@ -149,8 +165,11 @@ enum LabelTracker {
         guard age < maxCheckedAge else {
             return runLocally("Installomator-Tracker last resolved it \(ISO8601DateFormatter().string(from: checkedAt))")
         }
-        guard ((entry.raw["appCustomVersion"] as? String) ?? "").isEmpty else {
-            return runLocally("uses appCustomVersion to detect the installed version")
+        let customVersionBody = (entry.raw["appCustomVersion"] as? String) ?? ""
+        let unrecorded = unrecordedVariables(in: customVersionBody)
+        guard unrecorded.isEmpty else {
+            let names = unrecorded.map { "$" + $0 }.joined(separator: ", ")
+            return runLocally("appCustomVersion uses \(names), which Installomator-Tracker doesn't record")
         }
         guard !entry.osVersionDependent else { return runLocally("checks the macOS version") }
         guard !entry.signedURL else { return runLocally("download URL is signed and expires") }
@@ -194,8 +213,86 @@ enum LabelTracker {
         output["resolvedVia"] = "tracker"
         output["trackerTimeStamp"] = ISO8601DateFormatter().string(from: checkedAt)
 
-        Logger.log("🛰️ \(label): using Installomator-Tracker values checked \(Int(age / 60)) min ago — \(appNewVersion) (\(downloadURL))")
+        var installedNote = ""
+        if !customVersionBody.isEmpty {
+            switch customVersion(customVersionBody, labelFileURL, output) {
+            case .failed(let reason):
+                return runLocally(reason)
+            case .resolved(let version):
+                // As process_label.sh does: output that can't be a version means not installed.
+                let installed = isBogusInstalledVersion(version) ? "" : version
+                output["appCustomVersion"] = installed
+                installedNote = installed.isEmpty
+                    ? ", appCustomVersion: not installed"
+                    : ", appCustomVersion: \(installed) installed"
+            }
+        }
+
+        Logger.log("🛰️ \(label): using Installomator-Tracker values checked \(Int(age / 60)) min ago — \(appNewVersion) (\(downloadURL))\(installedNote)")
         return output
+    }
+
+    // MARK: - appCustomVersion
+
+    /// Variables an appCustomVersion function may read without running the whole label:
+    /// the label variables the tracker records, what process_label.sh sets up, the shell's
+    /// own, and awk's (the functions often use awk, whose $NF looks like a variable).
+    private static let customVersionVariables: Set<String> = Set(scriptOutputKeys).union([
+        "label", "currentUser", "installedOSversion", "INSTALL",
+        "HOME", "USER", "LOGNAME", "PATH", "LANG", "IFS", "PWD", "OSTYPE", "CPUTYPE", "MACHTYPE", "RANDOM",
+        "NF", "NR", "FNR", "FS", "OFS", "RS", "ORS", "FILENAME"
+    ])
+
+    /// Variables an appCustomVersion function body reads that the tracker doesn't record
+    /// and the body doesn't set itself — e.g. a value the label computes along the way
+    /// (decimatorucp's $decimatorArchitecture). Such a function needs the whole label run.
+    static func unrecordedVariables(in body: String) -> [String] {
+        guard !body.isEmpty else { return [] }
+        func matches(_ pattern: String) -> Set<String> {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else { return [] }
+            let range = NSRange(body.startIndex..., in: body)
+            return Set(regex.matches(in: body, range: range).compactMap { match in
+                Range(match.range(at: 1), in: body).map { String(body[$0]) }
+            })
+        }
+        let identifier = "([A-Za-z_][A-Za-z0-9_]*)"
+        let read = matches(#"\$\{?#?"# + identifier)
+        let set = matches(#"(?:^|[\s;&|(])(?:(?:local|typeset|declare|export|readonly|integer)\s+(?:-\w+\s+)*)?"#
+                          + identifier + #"\+?="#)
+            .union(matches(#"\bfor\s+\(?\s*"# + identifier))
+        return read.subtracting(set).subtracting(customVersionVariables).sorted()
+    }
+
+    /// Runs only the label's appCustomVersion function, from the local label file, with the
+    /// tracker's values for the label's other variables (see AppConstants.customVersionZsh).
+    static func runCustomVersion(body: String, labelFileURL: URL, output: [String: Any]) -> CustomVersionResult {
+        guard let scriptURL = ZshScriptRunner.writeScriptToFile(AppConstants.customVersionZsh,
+                                                                named: "custom_version.sh") else {
+            return .failed("could not write the appCustomVersion script")
+        }
+        var environment = ["PATCHER_TRACKER_BODY": body]
+        var keys: [String] = []
+        for key in scriptOutputKeys where !["appCustomVersion", "label", "timeStamp"].contains(key) {
+            keys.append(key)
+            switch output[key] {
+            case let values as [String]: environment["PATCHER_LABEL_\(key)"] = values.joined(separator: "\n")
+            case let value as String:    environment["PATCHER_LABEL_\(key)"] = value
+            default:                     environment["PATCHER_LABEL_\(key)"] = ""
+            }
+        }
+        environment["PATCHER_LABEL_KEYS"] = keys.joined(separator: " ")
+
+        let result = ZshScriptRunner.runScriptResult(at: scriptURL.path, arguments: [labelFileURL.path],
+                                                     environment: environment)
+        if result.timedOut { return .failed("appCustomVersion timed out") }
+        switch result.exitStatus {
+        case 0?: return .resolved(result.output ?? "")
+        case 3?: return .failed("could not find one appCustomVersion definition in the label file")
+        case 4?: return .failed("could not read appCustomVersion from the label file")
+        case 5?: return .failed("appCustomVersion in the label file differs from Installomator-Tracker's copy")
+        case let status?: return .failed("appCustomVersion script failed (exit \(status))")
+        case nil: return .failed("could not run the appCustomVersion script")
+        }
     }
 
     /// Hex SHA-256 of a file's contents, or nil if it can't be read.
@@ -271,6 +368,17 @@ enum LabelTracker {
         if !entry.downloadURLi386.isEmpty { url = entry.downloadURLi386 }
         #endif
 
+        if entry.signedURL {
+            guard let expiry = signedURLExpiry(url) else {
+                Logger.log("ℹ️ Installomator-Tracker's download URL for \(label) is signed with no expiry it can read — fallback not used")
+                return nil
+            }
+            guard expiry.timeIntervalSinceNow >= minSignedURLLifetime else {
+                Logger.log("ℹ️ Installomator-Tracker's signed download URL for \(label) expires \(ISO8601DateFormatter().string(from: expiry)) — fallback not used")
+                return nil
+            }
+        }
+
         base["appNewVersion"] = entry.appNewVersion
         base["downloadURL"] = url
         base["timeStamp"] = ISO8601DateFormatter().string(from: Date())
@@ -279,6 +387,33 @@ enum LabelTracker {
 
         Logger.log("🛰️ \(label): using Installomator-Tracker values — \(entry.appNewVersion) (\(url))")
         return base
+    }
+
+    /// A signed download URL from the tracker must stay valid at least this long to be used.
+    private static let minSignedURLLifetime: TimeInterval = 15 * 60
+
+    /// When a signed download URL expires, from the forms the tracker's signed URLs use:
+    /// an epoch `Expires=` or `exp=` value (CloudFront, Akamai), or `X-Amz-Date` plus
+    /// `X-Amz-Expires` (S3 and R2). Nil when the URL has neither.
+    static func signedURLExpiry(_ url: String) -> Date? {
+        if let regex = try? NSRegularExpression(pattern: #"(?i)(?:^|[?&~=])(?:expires|exp)=(\d{9,11})(?:$|[&~])"#),
+           let match = regex.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)),
+           let range = Range(match.range(at: 1), in: url),
+           let epoch = TimeInterval(url[range]) {
+            return Date(timeIntervalSince1970: epoch)
+        }
+        guard let items = URLComponents(string: url)?.queryItems else { return nil }
+        func value(_ name: String) -> String? {
+            items.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+        guard let date = value("X-Amz-Date"), let seconds = value("X-Amz-Expires").flatMap(TimeInterval.init) else {
+            return nil
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        return formatter.date(from: date)?.addingTimeInterval(seconds)
     }
 
     /// The label's script output as recorded by its last successful run, from the

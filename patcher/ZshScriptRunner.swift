@@ -10,11 +10,13 @@ import Foundation
 class ZshScriptRunner {
     
     /// Writes the provided Zsh script to a temporary file for execution.
-    /// - Parameter scriptContents: The Zsh script as a string.
+    /// - Parameters:
+    ///   - scriptContents: The Zsh script as a string.
+    ///   - fileName: The file name in Patcher's temp folder.
     /// - Returns: The URL of the script file, or `nil` if writing fails.
-    static func writeScriptToFile(_ scriptContents: String) -> URL? {
+    static func writeScriptToFile(_ scriptContents: String, named fileName: String = "process_label.sh") -> URL? {
         let tempScriptURL = AppConstants.patcherTempFolderURL
-            .appendingPathComponent("process_label.sh")
+            .appendingPathComponent(fileName)
 
         do {
             // Write script to a temporary file
@@ -111,7 +113,9 @@ class ZshScriptRunner {
 
     /// Runs a script and reports whether it timed out and how it exited, so callers can
     /// tell a label that hung apart from one that exited deliberately without output.
-    static func runScriptResult(at scriptPath: String, arguments: [String] = [], timeout: TimeInterval = 30) -> ScriptResult {
+    /// `environment` adds variables to the script's environment.
+    static func runScriptResult(at scriptPath: String, arguments: [String] = [], timeout: TimeInterval = 30,
+                                environment extraEnvironment: [String: String] = [:]) -> ScriptResult {
         let process = Process()
         process.launchPath = "/bin/zsh"
         process.arguments = [scriptPath] + arguments
@@ -124,6 +128,7 @@ class ZshScriptRunner {
         if let token = gitHubToken {
             environment["GH_TOKEN"] = token
         }
+        environment.merge(extraEnvironment) { _, new in new }
         process.environment = environment
 
         let pipe = Pipe()

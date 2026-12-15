@@ -2572,7 +2572,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
 /// Returns true if an `appCustomVersion` result cannot be a real installed version.
 /// A denylist on purpose: versions containing text are legitimate. Mirrors
 /// `isBogusInstalledVersion` in the label-processing zsh script (Shared/Constants.swift).
-private func isBogusInstalledVersion(_ raw: String) -> Bool {
+func isBogusInstalledVersion(_ raw: String) -> Bool {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty { return true }
     // nothing but zeros and separators, e.g. "0", ".", "0.0.0"
