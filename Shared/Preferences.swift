@@ -405,6 +405,16 @@ struct Preferences {
         prefs["LabelTrackerFallbackEnabled"] as? Bool ?? true
     }
 
+    /// When true (the default), scans use Installomator-Tracker's values for a label instead
+    /// of running it, when the tracker resolved the same label file (matching SHA-256) within
+    /// the last few hours and the label doesn't depend on this Mac: no appCustomVersion, no
+    /// macOS version check, no expiring signed URL, and on Intel a successful Intel pass.
+    /// Every other label runs locally as before. Staging still re-runs labels locally when
+    /// a download needs a fresh URL.
+    var labelTrackerScanEnabled: Bool {
+        prefs["LabelTrackerScanEnabled"] as? Bool ?? true
+    }
+
     static let defaultLabelTrackerURL = "https://raw.githubusercontent.com/gilburns/Installomator-Tracker/main/label_status.json"
 
     /// URL of the tracker's label_status.json. Override to use a fork or an internal mirror.

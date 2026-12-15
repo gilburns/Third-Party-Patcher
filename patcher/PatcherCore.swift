@@ -435,7 +435,7 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
             // Run the script (falling back to Installomator-Tracker values if it fails).
             // A result the GitHub API rate limit left incomplete is retried later instead
             // of being marked broken or written over the last good result.
-            let resolution = runLabel(label: label, labelFileURL: fileURL, scriptPath: scriptPath)
+            let resolution = runLabel(label: label, labelFileURL: fileURL, scriptPath: scriptPath, useTracker: true)
             if resolution.deferredByGitHubRateLimit {
                 logGitHubDeferral(label)
                 gitHubDeferredLabels.insert(label)
@@ -597,7 +597,8 @@ func scanSingleLabel(_ labelName: String, bypassUpdateDelay: Bool = false) -> Bo
 
     Logger.log("📜 scanSingleLabel: processing '\(labelName)'")
 
-    guard let jsonDict = resolveLabelOutput(label: labelName, labelFileURL: labelFileURL, scriptPath: scriptPath) else {
+    guard let jsonDict = resolveLabelOutput(label: labelName, labelFileURL: labelFileURL, scriptPath: scriptPath,
+                                            useTracker: true) else {
         Logger.log("❌ scanSingleLabel: '\(labelName)' could not be resolved")
         return false
     }
@@ -733,7 +734,7 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
             }
 
             gitHubAttemptedLabels.insert(label)
-            let resolution = runLabel(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath)
+            let resolution = runLabel(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath, useTracker: true)
             if resolution.deferredByGitHubRateLimit {
                 logGitHubDeferral(label)
                 gitHubDeferredLabels.insert(label)
@@ -1015,8 +1016,13 @@ struct FoundInstall {
 /// Runs a label and returns its validated output. When the label fails locally, falls back
 /// to Installomator-Tracker values where that applies (see LabelTracker.fallbackOutput);
 /// such output carries `resolvedVia = "tracker"`. Returns nil when the label can't be resolved.
-func resolveLabelOutput(label: String, labelFileURL: URL, scriptPath: String) -> [String: Any]? {
-    runLabel(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath).output
+///
+/// With `useTracker`, Installomator-Tracker values are used instead of running the label
+/// when they apply to this label file and this Mac (see LabelTracker.scanOutput). Scans
+/// pass it; staging doesn't, since it re-runs a label to get a fresher URL than the scan's.
+func resolveLabelOutput(label: String, labelFileURL: URL, scriptPath: String,
+                        useTracker: Bool = false) -> [String: Any]? {
+    runLabel(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath, useTracker: useTracker).output
 }
 
 /// A label run's resolved output plus whether the GitHub API rate limit got in its way.
@@ -1037,7 +1043,14 @@ struct LabelResolution {
 }
 
 /// Like resolveLabelOutput, but also reports whether the run hit the GitHub API rate limit.
-func runLabel(label: String, labelFileURL: URL, scriptPath: String) -> LabelResolution {
+func runLabel(label: String, labelFileURL: URL, scriptPath: String,
+              useTracker: Bool = false) -> LabelResolution {
+    if useTracker,
+       let output = LabelTracker.scanOutput(label: label, labelFileURL: labelFileURL),
+       validateLabelRequiredKeys(output, label: label) {
+        return LabelResolution(output: output, gitHubThrottled: false)
+    }
+
     let result = ZshScriptRunner.runScriptResult(at: scriptPath, arguments: [labelFileURL.path])
     let parsed = result.output.flatMap { $0.isEmpty ? nil : parseScriptOutput($0) }
 
@@ -1131,7 +1144,7 @@ func retryGitHubDeferredLabels() {
         }
         Logger.log("--------------------------------------------------")
         Logger.log("📜 Retrying deferred label: \(label)")
-        let resolution = runLabel(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath)
+        let resolution = runLabel(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath, useTracker: true)
         if resolution.deferredByGitHubRateLimit {
             logGitHubDeferral(label)
             deferredAgain.insert(label)
