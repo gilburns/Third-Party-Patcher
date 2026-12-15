@@ -54,15 +54,15 @@ func composedComputerIcon() -> String? {
     computerImage.draw(in: NSRect(x: 0, y: 0, width: sz, height: sz),
                        from: .zero, operation: .copy, fraction: 1.0)
 
-    // Red download arrow centered at the top — plain arrow, no circle background
+    // PatcherMenu's default icon in red, roughly centered on the computer — plain symbol, no circle background
     let badgeSz   = sz * 0.40
     let badgeRect = NSRect(x: (sz - badgeSz) / 2, y: sz - badgeSz * 1.83, width: badgeSz, height: badgeSz)
     let symConfig = NSImage.SymbolConfiguration(pointSize: badgeSz * 0.5, weight: .medium)
         .applying(NSImage.SymbolConfiguration(hierarchicalColor: .systemRed))
-    if let arrow = NSImage(systemSymbolName: "plus.arrow.trianglehead.clockwise",
+    if let badge = NSImage(systemSymbolName: "plus.arrow.trianglehead.clockwise",
                            accessibilityDescription: nil)?
         .withSymbolConfiguration(symConfig) {
-        arrow.draw(in: badgeRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+        badge.draw(in: badgeRect, from: .zero, operation: .sourceOver, fraction: 1.0)
     }
 
     NSGraphicsContext.restoreGraphicsState()
