@@ -23,15 +23,18 @@ func resolveDialogIcon(prefs: Preferences) -> String {
 }
 
 /// Composes a PNG icon from the system's hardware-accurate computer image
-/// (NSImage.computerName — MacBook, iMac, Mac mini, etc.) with a red
-/// download-arrow SF Symbol overlaid at the top center.
-/// The result is cached in the patcher config folder so it is only rendered once.
+/// (NSImage.computerName — MacBook, iMac, Mac mini, etc.) with PatcherMenu's
+/// default symbol in red overlaid on it.
+/// The result is cached in the patcher config folder so it is only rendered once per
+/// design version (see AppConstants.composedDialogIconURL).
 func composedComputerIcon() -> String? {
-    let iconURL = AppConstants.patcherConfigFolderURL.appendingPathComponent("dialog_icon.png")
+    let iconURL = AppConstants.composedDialogIconURL
 
     if FileManager.default.fileExists(atPath: iconURL.path) {
         return iconURL.path
     }
+
+    removeOutdatedComposedIcons(keeping: iconURL)
 
     let px = 512
     let sz = CGFloat(px)
@@ -76,6 +79,25 @@ func composedComputerIcon() -> String? {
     } catch {
         Logger.log("⚠️ Failed to save composed dialog icon: \(error)")
         return nil
+    }
+}
+
+/// Deletes composed icons from earlier designs: the unversioned dialog_icon.png that v1
+/// and early v2 wrote, and any dialog_icon_vN.png other than the current one.
+private func removeOutdatedComposedIcons(keeping current: URL) {
+    let fm = FileManager.default
+    let folder = current.deletingLastPathComponent()
+    guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return }
+    for name in names
+    where name != current.lastPathComponent
+        && name.hasPrefix("dialog_icon") && name.hasSuffix(".png") {
+        let url = folder.appendingPathComponent(name)
+        do {
+            try fm.removeItem(at: url)
+            Logger.log("ℹ️ Removed outdated composed dialog icon \(name)")
+        } catch {
+            Logger.log("⚠️ Failed to remove outdated composed dialog icon \(name): \(error)")
+        }
     }
 }
 
