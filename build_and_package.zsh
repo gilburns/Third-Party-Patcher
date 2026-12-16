@@ -380,6 +380,16 @@ for SESSION_UID in $(gui_session_uids); do
     done
 done
 
+# Register Available Software with Launch Services in every GUI session so tpp://
+# links open it right away. The database is per user, so run it as each user.
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+if [[ -x "$LSREGISTER" && -d "/Applications/Available Software.app" ]]; then
+    for SESSION_UID in $(gui_session_uids); do
+        /bin/launchctl asuser "$SESSION_UID" /usr/bin/sudo -u "#${SESSION_UID}" \
+            "$LSREGISTER" -f "/Applications/Available Software.app" 2>/dev/null
+    done
+fi
+
 exit 0
 POSTINSTALL
 

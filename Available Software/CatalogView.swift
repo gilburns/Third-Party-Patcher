@@ -146,6 +146,10 @@ struct CatalogView: View {
     @State private var selectedHistoryLabel: String? = nil
     @State private var columnVisibility      = NavigationSplitViewVisibility.all
     @State private var categoriesExpanded    = false
+    /// A tpp:// link that needs the catalog, held until the catalog finishes loading.
+    @State private var pendingLink: DeepLink? = nil
+    /// Set once a link has chosen the pane, so the empty-catalog fallback leaves it alone.
+    @State private var openedFromLink = false
 
     enum SortOrder  { case arrayOrder, alphabetical }
     enum FilterMode: Hashable {
@@ -354,14 +358,28 @@ struct CatalogView: View {
         .frame(minWidth: 850, minHeight: 680)
         .task {
             await catalog.loadItems(preferences: vm.preferences).value
-            if catalog.items.isEmpty {
+            if catalog.items.isEmpty && !openedFromLink {
                 filterMode = .managedSoftware
+            }
+        }
+        .onChange(of: catalog.isLoading) { _, loading in
+            if !loading, let link = pendingLink {
+                pendingLink = nil
+                open(link)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .reloadAvailableSoftware)) { _ in
             catalog.loadItems(preferences: vm.preferences)
         }
-        .onChange(of: filterMode) { _, _ in selectedItem = nil }
+        .onOpenURL { url in
+            guard let link = DeepLink(url: url) else {
+                NSLog("Available Software: ignoring unrecognized link %@", url.absoluteString)
+                return
+            }
+            open(link)
+        }
+        // Route links to this window rather than letting the WindowGroup open a new one.
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         .onChange(of: vm.activeLabel) { oldLabel, newLabel in
             // Queued installs run back to back, so the label can change without
             // passing through nil.
@@ -377,6 +395,77 @@ struct CatalogView: View {
         }
     }
 
+
+    // MARK: - Links
+
+    /// Shows the pane or item a tpp:// link names. A label that is not found falls back
+    /// to the pane's list. Links never start an install or change any state.
+    private func open(_ link: DeepLink) {
+        openedFromLink = true
+
+        let needsCatalog: Bool = switch link {
+        case .all, .installed, .notInstalled, .category, .app: true
+        default: false
+        }
+        if needsCatalog && catalog.isLoading {
+            pendingLink = link
+            return
+        }
+
+        // Pick up anything that changed on disk since the window last refreshed.
+        vm.loadMySoftwareData()
+
+        selectedItem = nil
+        selectedStagedPatch = nil
+        selectedManagedApp = nil
+        selectedHistoryLabel = nil
+        if needsCatalog { searchText = "" }
+
+        switch link {
+        case .all:
+            filterMode = .all
+        case .installed:
+            filterMode = .installed
+        case .notInstalled:
+            filterMode = .notInstalled
+        case .category(let name):
+            if let match = sortedCategories.first(where: {
+                $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame
+            }) {
+                filterMode = .category(match.name)
+                categoriesExpanded = true
+            } else {
+                filterMode = .all
+            }
+        case .app(let label):
+            filterMode = .all
+            selectedItem = catalog.items.first { $0.id == label }
+        case .details(let label):
+            filterMode = .managedSoftware
+            selectedManagedApp = label.flatMap { l in vm.managedApps.first { $0.id == l } }
+        case .pendingUpdates(let label):
+            filterMode = .pendingUpdates
+            selectedStagedPatch = label.flatMap { l in vm.stagedPatches.first { $0.id == l } }
+        case .pendingDownloads(let label):
+            filterMode = .pendingDownloads
+            let stagedIDs = Set(vm.stagedPatches.map { $0.id })
+            selectedManagedApp = label.flatMap { l in
+                vm.managedApps.first {
+                    $0.id == l && $0.updateStatus == "updateRequired"
+                        && !stagedIDs.contains($0.id) && !$0.isStageSkipped
+                }
+            }
+        case .history(let label):
+            filterMode = .updateHistory
+            selectedHistoryLabel = label.flatMap { l in
+                vm.updateHistory.contains { $0.label == l } ? l : nil
+            }
+        case .activity:
+            filterMode = .activity
+        case .about:
+            filterMode = .about
+        }
+    }
 
     // MARK: - Sidebar
 
