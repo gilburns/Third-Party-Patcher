@@ -70,6 +70,13 @@
 			);
 			target = 1BAFE1DA2F98ED4E00E18CFB /* PatcherMenu */;
 		};
+		1BAFE4EA2F9D421C00E18CFB /* Exceptions for "Available Software" folder in "Available Software" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 1BAFE4DE2F9D421600E18CFB /* Available Software */;
+		};
 		1BD1A0012FE0000000A1B2C3 /* Exceptions for "patcher" folder in "patcherTests" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
@@ -151,6 +158,9 @@
 		};
 		1BAFE4E02F9D421600E18CFB /* Available Software */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				1BAFE4EA2F9D421C00E18CFB /* Exceptions for "Available Software" folder in "Available Software" target */,
+			);
 			path = "Available Software";
 			sourceTree = "<group>";
 		};
@@ -1051,6 +1061,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Available Software/Info.plist";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -1084,6 +1095,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Available Software/Info.plist";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
