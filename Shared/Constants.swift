@@ -84,6 +84,15 @@ nonisolated struct AppConstants {
             .appendingPathComponent("Config")
     }()
 
+    /// The composed computer icon patcher's windows use when DialogIcon is unset.
+    /// Created and owned by patcher (root); PatcherMenu and Available Software only read it.
+    /// The version in the name is bumped whenever the composed design changes, so Macs
+    /// holding an older render pick up the new one: patcher deletes older versions.
+    static let composedDialogIconURL: URL = {
+        patcherConfigFolderURL
+            .appendingPathComponent("dialog_icon_v2.png")
+    }()
+
     /// Queue of user-facing notification events written by patcher (root) and
     /// delivered to Notification Center by PatcherNotifier (console user).
     static let patcherNotificationQueueFolderURL: URL = {

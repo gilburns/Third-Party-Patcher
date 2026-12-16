@@ -97,6 +97,11 @@ func setupApplicationSupportFolders(quiet: Bool = false) {
             }
         }
     }
+
+    // Render the composed dialog icon up front, not only when a window first opens:
+    // PatcherMenu and Available Software run as the user and can only read it, so it
+    // has to exist (in its current design version) before they look for it.
+    if getuid() == 0 { _ = composedComputerIcon() }
 }
 
 // MARK: - Repair Permissions

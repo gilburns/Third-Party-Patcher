@@ -1163,7 +1163,7 @@ private struct CatalogHeaderIcon: View {
         let iconStr = preferences.dialogIcon
 
         if iconStr.isEmpty {
-            let cached = AppConstants.patcherConfigFolderURL.appendingPathComponent("dialog_icon.png")
+            let cached = AppConstants.composedDialogIconURL
             if let img = NSImage(contentsOf: cached) { return Image(nsImage: img) }
             if let img = NSImage(named: NSImage.computerName) { return Image(nsImage: img) }
             return Image(systemName: "desktopcomputer")
