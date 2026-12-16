@@ -724,6 +724,18 @@ final class PatcherMenuViewModel: ObservableObject {
         return NSWorkspace.shared.open(labelDir)
     }
 
+    /// Opens Available Software at a tpp:// destination. The link is handed to the app by
+    /// bundle ID, so it works even before Launch Services has picked the app for the scheme.
+    func openInAvailableSoftware(_ link: DeepLink) {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        let appURL = NSWorkspace.shared.urlForApplication(
+            withBundleIdentifier: AppConstants.availableSoftwareBundleID
+        ) ?? AppConstants.availableSoftwareAppURL
+        NSWorkspace.shared.open([link.url], withApplicationAt: appURL,
+                                configuration: config, completionHandler: nil)
+    }
+
 }
 
 private extension Notification.Name {
