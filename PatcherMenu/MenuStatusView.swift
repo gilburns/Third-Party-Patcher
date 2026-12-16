@@ -245,19 +245,7 @@ struct MenuStatusView: View {
 
                 if vm.preferences.showAvailableSoftwareButton {
                     Button {
-                        let config = NSWorkspace.OpenConfiguration()
-                        config.activates = true
-                        if let url = NSWorkspace.shared.urlForApplication(
-                            withBundleIdentifier: AppConstants.availableSoftwareBundleID
-                        ) {
-                            NSWorkspace.shared.openApplication(at: url, configuration: config, completionHandler: nil)
-                        } else {
-                            NSWorkspace.shared.openApplication(
-                                at: AppConstants.availableSoftwareAppURL,
-                                configuration: config, completionHandler: nil
-                            )
-                        }
-                        dismissWindow()
+                        openInAvailableSoftware(.pendingUpdates(label: nil))
                     } label: {
                         Label("Available Software", systemImage: "app.gift")
                             .font(.caption)
@@ -357,6 +345,9 @@ struct MenuStatusView: View {
                         app: { revealInFinder(patch.installPaths) },
                         cache: { openCacheFolder(patch.id) }
                     )
+                    .detailsButton(enabled: vm.preferences.showAvailableSoftwareButton) {
+                        openInAvailableSoftware(.pendingUpdates(label: patch.id))
+                    }
                 }
             }
         }
@@ -562,6 +553,9 @@ struct MenuStatusView: View {
                     app: { revealInFinder(patch.installPaths) },
                     cache: { openCacheFolder(patch.id) }
                 )
+                .detailsButton(enabled: vm.preferences.showAvailableSoftwareButton) {
+                    openInAvailableSoftware(.pendingDownloads(label: patch.id))
+                }
             }
         }
     }
@@ -600,6 +594,9 @@ struct MenuStatusView: View {
                     app: { revealInFinder(app.installPaths) },
                     cache: { openCacheFolder(app.id) }
                 )
+                .detailsButton(enabled: vm.preferences.showAvailableSoftwareButton) {
+                    openInAvailableSoftware(.details(label: app.id))
+                }
             }
         }
     }
@@ -616,6 +613,11 @@ struct MenuStatusView: View {
         if vm.openCacheFolder(for: label) {
             dismissWindow()
         }
+    }
+
+    private func openInAvailableSoftware(_ link: DeepLink) {
+        vm.openInAvailableSoftware(link)
+        dismissWindow()
     }
 
     // MARK: - Deadline detail
@@ -872,6 +874,12 @@ private extension View {
 
     /// Command-Option-click runs `app`, Command-Option-Shift-click runs `cache`. The modifier set
     /// must match exactly; plain clicks and other combinations do nothing.
+    /// A details button at the row's trailing edge. It sits outside the row's tap area,
+    /// so the modifier clicks keep working.
+    func detailsButton(enabled: Bool, action: @escaping () -> Void) -> some View {
+        modifier(DetailsButton(enabled: enabled, action: action))
+    }
+
     func revealOnModifierClick(app: @escaping () -> Void, cache: @escaping () -> Void) -> some View {
         contentShape(Rectangle())
             .onTapGesture {
@@ -882,5 +890,29 @@ private extension View {
                 default:                          break
                 }
             }
+    }
+}
+
+private struct DetailsButton: ViewModifier {
+    let enabled: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            HStack(spacing: 4) {
+                content
+                Button(action: action) {
+                    Image(systemName: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help(Text("Show details in Available Software",
+                           comment: "Tooltip on the info button next to an app in the menu bar window's lists."))
+                .accessibilityLabel(Text("Show details in Available Software"))
+            }
+        } else {
+            content
+        }
     }
 }
