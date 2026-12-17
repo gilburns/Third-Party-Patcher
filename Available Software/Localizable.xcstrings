@@ -300,9 +300,6 @@
     "No history entries match the selected filter." : {
 
     },
-    "No Managed Software" : {
-
-    },
     "No Matching Events" : {
 
     },
@@ -322,6 +319,9 @@
       "comment" : "%@ = the user's search text."
     },
     "No Software Available" : {
+
+    },
+    "No Software Details" : {
 
     },
     "No Software History" : {
