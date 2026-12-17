@@ -1441,7 +1441,7 @@ private struct PendingUpdateDetailView: View {
     }
 }
 
-// MARK: - Managed Software
+// MARK: - Software Details
 
 private struct ManagedSoftwareGrid: View {
     let apps: [AvailableSoftwareViewModel.ManagedApp]
@@ -1466,7 +1466,7 @@ private struct ManagedSoftwareGrid: View {
         if apps.isEmpty {
             VStack(spacing: 12) {
                 Image(systemName: "tray").font(.system(size: 36)).foregroundStyle(.tertiary)
-                Text("No Managed Software").font(.headline)
+                Text("No Software Details").font(.headline)
                 Text("No applications have been discovered yet. Run a scan to get started.")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .frame(maxWidth: 280)
@@ -1635,7 +1635,7 @@ private struct PendingDownloadsGrid: View {
 
 private struct ManagedAppDetailView: View {
     let app: AvailableSoftwareViewModel.ManagedApp
-    var backLabel: LocalizedStringKey = "Managed Software"
+    var backLabel: LocalizedStringKey = "Software Details"
     let onBack: () -> Void
     @EnvironmentObject var vm: AvailableSoftwareViewModel
     @State private var metadata: LabelMetadata?
