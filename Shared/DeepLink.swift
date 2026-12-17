@@ -71,6 +71,23 @@ nonisolated enum DeepLink: Equatable, Sendable {
         }
     }
 
+    /// Where clicking a delivered notification takes the user, from the `kind` raw value
+    /// and label PatcherNotifier stores in the notification. nil leaves the click alone:
+    /// blocking prompts treat a click as "skip", and withdraw events are never shown.
+    static func forNotification(kind: String, label: String?) -> DeepLink? {
+        let label = (label?.isEmpty == false) ? label : nil
+        switch kind {
+        case "applyInstalled", "quietApplyInstalled", "appRemoved":
+            return .history(label: label)
+        case "applyInProgress":
+            return .activity
+        case "applyFailed", "blockingNotify":
+            return .pendingUpdates(label: label)
+        default:
+            return nil
+        }
+    }
+
     /// The link for this destination, for building links elsewhere in the suite.
     var url: URL {
         var components = URLComponents()

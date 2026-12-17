@@ -65,4 +65,36 @@ struct DeepLinkTests {
         #expect(DeepLink.history(label: "firefoxpkg").url.absoluteString == "tpp://history/firefoxpkg")
         #expect(DeepLink.category("Web Browsers").url.absoluteString == "tpp://category/Web%20Browsers")
     }
+
+    @Test func notificationClicksOpenTheMatchingScreen() {
+        #expect(DeepLink.forNotification(kind: "applyInstalled", label: "zoom") == .history(label: "zoom"))
+        #expect(DeepLink.forNotification(kind: "quietApplyInstalled", label: "zoom") == .history(label: "zoom"))
+        #expect(DeepLink.forNotification(kind: "appRemoved", label: "zoom") == .history(label: "zoom"))
+        #expect(DeepLink.forNotification(kind: "applyInProgress", label: "zoom") == .activity)
+        #expect(DeepLink.forNotification(kind: "applyFailed", label: "zoom") == .pendingUpdates(label: "zoom"))
+        #expect(DeepLink.forNotification(kind: "blockingNotify", label: "zoom") == .pendingUpdates(label: "zoom"))
+    }
+
+    @Test func notificationSummariesWithoutALabelOpenTheList() {
+        // The "N apps updated" summary carries no label; userInfo stores it as "".
+        #expect(DeepLink.forNotification(kind: "applyInstalled", label: "") == .history(label: nil))
+        #expect(DeepLink.forNotification(kind: "applyInstalled", label: nil) == .history(label: nil))
+    }
+
+    @Test func notificationKindsThatKeepTheirOwnClickBehavior() {
+        #expect(DeepLink.forNotification(kind: "blockingPrompt", label: "zoom") == nil)
+        #expect(DeepLink.forNotification(kind: "withdraw", label: "zoom") == nil)
+        #expect(DeepLink.forNotification(kind: "somethingNew", label: "zoom") == nil)
+    }
+
+    @Test func notificationMappingCoversEveryKind() {
+        // A new Kind should be given a destination (or nil) here on purpose.
+        let kinds: [PatcherNotificationEvent.Kind] = [
+            .quietApplyInstalled, .applyInProgress, .applyInstalled, .applyFailed,
+            .blockingNotify, .blockingPrompt, .appRemoved, .withdraw,
+        ]
+        let linked = kinds.filter { DeepLink.forNotification(kind: $0.rawValue, label: "x") != nil }
+        #expect(linked == [.quietApplyInstalled, .applyInProgress, .applyInstalled, .applyFailed,
+                           .blockingNotify, .appRemoved])
+    }
 }
