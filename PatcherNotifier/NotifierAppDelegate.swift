@@ -146,15 +146,38 @@ final class NotifierAppDelegate: NSObject, NSApplicationDelegate, UNUserNotifica
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
         let content          = response.notification.request.content
         let eventID          = content.userInfo["eventID"] as? String ?? ""
+        let kind             = content.userInfo["kind"] as? String ?? ""
+        let label            = content.userInfo["label"] as? String
         let category         = content.categoryIdentifier
         let actionIdentifier = response.actionIdentifier
         notifierLog.info("Notification response '\(actionIdentifier, privacy: .public)' for \(eventID, privacy: .public)")
 
         Task { @MainActor in
             self.resetIdleTimer()
+            if actionIdentifier == UNNotificationDefaultActionIdentifier,
+               category != PatcherNotificationEvent.blockingPromptCategory {
+                self.openInAvailableSoftware(kind: kind, label: label)
+            }
             self.handleResponse(actionIdentifier: actionIdentifier, eventID: eventID,
                                 category: category, completion: completionHandler)
         }
+    }
+
+    /// A click on a notification's body opens the matching screen in Available Software,
+    /// when the suite shows Available Software at all (same rule as PatcherMenu's button).
+    private func openInAvailableSoftware(kind: String, label: String?) {
+        guard Preferences().showAvailableSoftwareButton,
+              let link = DeepLink.forNotification(kind: kind, label: label) else { return }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        // Handed over by bundle ID, so it works before Launch Services has chosen the app
+        // for the tpp scheme.
+        let appURL = NSWorkspace.shared.urlForApplication(
+            withBundleIdentifier: AppConstants.availableSoftwareBundleID
+        ) ?? AppConstants.availableSoftwareAppURL
+        NSWorkspace.shared.open([link.url], withApplicationAt: appURL,
+                                configuration: config, completionHandler: nil)
+        notifierLog.info("Opened Available Software at \(link.url.absoluteString, privacy: .public)")
     }
 
     private func handleResponse(actionIdentifier: String, eventID: String, category: String,
