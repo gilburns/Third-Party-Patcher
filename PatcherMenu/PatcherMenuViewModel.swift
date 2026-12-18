@@ -26,6 +26,10 @@ final class PatcherMenuViewModel: ObservableObject {
     @Published var isLoading = false
     @Published var activePhase: String?
     @Published var activeLabel: String?
+    /// Labels waiting in install_queue.json.
+    @Published private(set) var queuedLabels: Set<String> = []
+    /// Labels whose update-now request is on its way to the scheduler.
+    @Published private var requestedLabels: Set<String> = []
     @Published var powerStatus = PowerStatus.current()
     @Published var networkCost = NetworkCost.unknown
 
@@ -448,6 +452,7 @@ final class PatcherMenuViewModel: ObservableObject {
     }
 
     private func reloadActivePhase() {
+        queuedLabels = Set(InstallQueue.load().queued.map(\.label))
         let url = AppConstants.patcherConfigFolderURL.appendingPathComponent("active_phase.json")
         guard let data = try? Data(contentsOf: url),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -502,6 +507,40 @@ final class PatcherMenuViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .seconds(3))
                 self?.refresh()
+            }
+        }
+    }
+
+    /// True while the label's update-now request is being sent, waiting in the install
+    /// queue, or installing.
+    func isUpdatingNow(_ label: String) -> Bool {
+        requestedLabels.contains(label)
+            || queuedLabels.contains(label)
+            || (activePhase == "update" && activeLabel == label)
+    }
+
+    /// Installs one pending update now (downloading it first if it isn't staged yet).
+    func updateNow(_ label: String) {
+        guard !isUpdatingNow(label) else { return }
+        if xpcConnection == nil { setupXPCConnection() }
+        requestedLabels.insert(label)
+        guard let proxy = xpcConnection?.remoteObjectProxyWithErrorHandler({ [weak self] error in
+            NSLog("PatcherMenu XPC error: %@", error.localizedDescription)
+            Task { @MainActor [weak self] in
+                self?.xpcConnection = nil
+                self?.requestedLabels.remove(label)
+            }
+        }) as? PatcherXPCProtocol else {
+            NSLog("PatcherMenu XPC: failed to obtain proxy for update-now of '\(label)'")
+            requestedLabels.remove(label)
+            return
+        }
+        proxy.updateLabelNow(label) { [weak self] ok, message in
+            if !ok { NSLog("PatcherMenu: update-now of '%@' refused: %@", label, message) }
+            Task { @MainActor [weak self] in
+                // The scheduler queued it before replying; the queue file now shows it.
+                self?.requestedLabels.remove(label)
+                self?.reloadActivePhase()
             }
         }
     }

@@ -741,6 +741,10 @@ extension Patcher {
         @Argument(help: "Installomator label name to ensure is installed and current.")
         var label: String
 
+        @Flag(name: .customLong("user-initiated"),
+              help: "Update an app the user asked to update now (PatcherMenu): show the apply window or notifications, ask before quitting an open app, and keep the usual IgnoreAppsInHomeFolder handling.")
+        var userInitiated = false
+
         func run() throws {
             Logger.log("Patcher Version: \(AppConstants.patcherVersion)")
             Logger.log("Process ID: \(AppConstants.currentPid)")
@@ -787,10 +791,18 @@ extension Patcher {
             LiveProgress.push { detail in writeEnsureStatus(.progress(detail), fraction: detail.fraction) }
             defer { LiveProgress.pop(restoring: nil) }
 
+            // An installer already staged for this version is reused, not downloaded again.
             writeEnsureStatus(.progress(.downloading(fraction: nil, received: nil, total: nil)))
-            downloadAndStageUpdates(bypassBandwidthLimit: true, bypassIgnoreHomeFolder: true, bypassUpdateDelay: true, labelFilter: label)
+            downloadAndStageUpdates(bypassBandwidthLimit: true, bypassIgnoreHomeFolder: !userInitiated, bypassUpdateDelay: true, labelFilter: label)
             writeEnsureStatus(.progress(.installing(fraction: nil)))
-            applyUpdates(labelFilter: label, suppressDialog: true, bypassIgnoreHomeFolder: true)
+            if userInitiated {
+                // An update the user pushed through from PatcherMenu: the usual apply
+                // window (or notifications) without the deferral prompt, and a quit prompt
+                // for an open app.
+                applyUpdates(labelFilter: label, userInitiated: true, askBeforeQuittingApps: true)
+            } else {
+                applyUpdates(labelFilter: label, suppressDialog: true, bypassIgnoreHomeFolder: true)
+            }
 
             cleanupAfterRun()
         }

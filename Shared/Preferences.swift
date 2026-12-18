@@ -1033,6 +1033,13 @@ struct Preferences {
         prefs["ShowMenuDownloadAction"] as? Bool ?? true
     }
 
+    /// When true, each Pending Updates and Pending Downloads row in PatcherMenu has a
+    /// button that installs that one update now (downloading it first if needed).
+    /// Defaults to true.
+    var showMenuInstallItemAction: Bool {
+        prefs["ShowMenuInstallItemAction"] as? Bool ?? true
+    }
+
     /// When true, the "Check for Updates" option is shown in the Run Now menu.
     /// Defaults to true.
     var showMenuCheckAction: Bool {

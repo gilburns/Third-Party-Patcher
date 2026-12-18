@@ -61,7 +61,7 @@ struct MenuStatusView: View {
             Divider()
             footerSection
         }
-        .frame(width: 300)
+        .frame(width: 360)
         .background(OpaqueWindowBackground())
     }
     
@@ -345,6 +345,12 @@ struct MenuStatusView: View {
                         app: { revealInFinder(patch.installPaths) },
                         cache: { openCacheFolder(patch.id) }
                     )
+                    .installNowButton(enabled: vm.preferences.showMenuInstallItemAction,
+                                      busy: vm.isUpdatingNow(patch.id),
+                                      help: Text("Install this update now",
+                                                 comment: "Tooltip on the install button next to an app in the menu bar window's Pending Updates list.")) {
+                        vm.updateNow(patch.id)
+                    }
                     .detailsButton(enabled: vm.preferences.showAvailableSoftwareButton) {
                         openInAvailableSoftware(.pendingUpdates(label: patch.id))
                     }
@@ -553,6 +559,12 @@ struct MenuStatusView: View {
                     app: { revealInFinder(patch.installPaths) },
                     cache: { openCacheFolder(patch.id) }
                 )
+                .installNowButton(enabled: vm.preferences.showMenuInstallItemAction,
+                                  busy: vm.isUpdatingNow(patch.id),
+                                  help: Text("Download and install this update now",
+                                             comment: "Tooltip on the install button next to an app in the menu bar window's Pending Downloads list.")) {
+                    vm.updateNow(patch.id)
+                }
                 .detailsButton(enabled: vm.preferences.showAvailableSoftwareButton) {
                     openInAvailableSoftware(.pendingDownloads(label: patch.id))
                 }
@@ -880,6 +892,21 @@ private extension View {
         modifier(DetailsButton(enabled: enabled, action: action))
     }
 
+    /// An install-now button at the row's trailing edge, replaced by a spinner while that
+    /// update is queued or installing. Like the details button, it sits outside the row's
+    /// tap area.
+    func installNowButton(enabled: Bool, busy: Bool, help: Text,
+                          action: @escaping () -> Void) -> some View {
+        modifier(InstallNowButton(enabled: enabled, busy: busy, help: help, action: action))
+    }
+
+    /// The row buttons (install now, details): a square version of the hover highlight the
+    /// Run Now and Available Software buttons get from `.accessoryBar`, whose side padding
+    /// would leave wide gaps between these icons.
+    func rowActionButtonStyle() -> some View {
+        buttonStyle(RowIconButtonStyle())
+    }
+
     func revealOnModifierClick(app: @escaping () -> Void, cache: @escaping () -> Void) -> some View {
         contentShape(Rectangle())
             .onTapGesture {
@@ -904,15 +931,71 @@ private struct DetailsButton: ViewModifier {
                 Button(action: action) {
                     Image(systemName: "info.circle")
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
                 }
-                .buttonStyle(.plain)
+                .rowActionButtonStyle()
                 .help(Text("Show details in Available Software",
                            comment: "Tooltip on the info button next to an app in the menu bar window's lists."))
                 .accessibilityLabel(Text("Show details in Available Software"))
             }
         } else {
             content
+        }
+    }
+}
+
+private struct InstallNowButton: ViewModifier {
+    let enabled: Bool
+    let busy: Bool
+    let help: Text
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        if enabled {
+            HStack(spacing: 4) {
+                content
+                if busy {
+                    // Same footprint as the button it replaces, so the row doesn't shift.
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 16, height: 16)
+                        .help(Text("Installing…",
+                                   comment: "Tooltip on the spinner that replaces an app's install button in the menu bar window while its update is waiting or installing."))
+                } else {
+                    Button(action: action) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.caption)
+                    }
+                    .rowActionButtonStyle()
+                    .help(help)
+                    .accessibilityLabel(help)
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// A square icon button that highlights on hover and darkens while pressed.
+private struct RowIconButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        RowIconButton(configuration: configuration)
+    }
+
+    private struct RowIconButton: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(hovering ? .primary : .secondary)
+                .frame(width: 16, height: 16)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Color.primary.opacity(configuration.isPressed ? 0.2 : hovering ? 0.1 : 0))
+                )
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
         }
     }
 }

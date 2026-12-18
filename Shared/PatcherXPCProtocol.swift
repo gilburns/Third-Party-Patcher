@@ -23,6 +23,16 @@ import Foundation
     ///            the Config folder watcher for queue position and live progress.
     func installLabel(_ label: String, reply: @escaping (Bool, String) -> Void)
 
+    /// Update one pending app now (PatcherMenu's per-item install button) via
+    /// `patcher ensure <label> --user-initiated`. Shares the install queue with
+    /// `installLabel`; an installer already staged for this version is reused. Unlike a
+    /// catalog install it is recorded as an ordinary update, and an open app gets the
+    /// quit prompt.
+    /// - Parameters:
+    ///   - label: A valid Installomator label name.
+    ///   - reply: Called with (true, "queued") once the label is in install_queue.json.
+    func updateLabelNow(_ label: String, reply: @escaping (Bool, String) -> Void)
+
     /// Remove a label from the install queue before it starts. An install that is
     /// already running can't be cancelled.
     /// - Parameters:

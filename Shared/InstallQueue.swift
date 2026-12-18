@@ -26,6 +26,9 @@ struct InstallQueue: Codable, Equatable {
         let label: String
         let succeeded: Bool
         let finishedAt: Date
+        /// The update wasn't installed because the app was open and the user chose not
+        /// to quit it (or couldn't be asked). Not a failure.
+        var skipped: Bool? = nil
     }
 
     /// Labels waiting to run, oldest first.
@@ -81,9 +84,10 @@ struct InstallQueue: Codable, Equatable {
     }
 
     /// Records how an install ended.
-    static func recordOutcome(label: String, succeeded: Bool, at date: Date = Date()) {
+    static func recordOutcome(label: String, succeeded: Bool, skipped: Bool = false, at date: Date = Date()) {
         mutate { queue in
-            queue.finished.append(Outcome(label: label, succeeded: succeeded, finishedAt: date))
+            queue.finished.append(Outcome(label: label, succeeded: succeeded, finishedAt: date,
+                                          skipped: skipped ? true : nil))
             if queue.finished.count > finishedLimit {
                 queue.finished.removeFirst(queue.finished.count - finishedLimit)
             }

@@ -428,6 +428,9 @@
     "Self-service install: v%@" : {
       "comment" : "History event: the user installed the app from Available Software. %@ = version."
     },
+    "Skipped — the app was open" : {
+      "comment" : "Activity pane: an update the user asked for wasn't installed because the app was open and wasn't quit."
+    },
     "Software Details" : {
 
     },

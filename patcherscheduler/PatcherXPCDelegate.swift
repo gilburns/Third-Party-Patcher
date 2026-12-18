@@ -109,12 +109,44 @@ final class PatcherXPCHandler: NSObject, PatcherXPCProtocol {
         }
     }
 
-    func installLabel(_ label: String, reply: @escaping (Bool, String) -> Void) {
+    /// The trimmed label when it is safe to pass to patcher, else nil.
+    private func validLabel(_ label: String) -> String? {
         let safe = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !safe.isEmpty,
               safe.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." }),
               !safe.contains("..")
-        else {
+        else { return nil }
+        return safe
+    }
+
+    func updateLabelNow(_ label: String, reply: @escaping (Bool, String) -> Void) {
+        guard let safe = validLabel(label) else {
+            reply(false, "Invalid label name: '\(label)'")
+            return
+        }
+        guard safe != SelfUpdate.label else {
+            Logger.log("⏭️ XPC: update-now of '\(safe)' refused — Third Party Patcher updates itself through self-update.")
+            reply(false, "Third Party Patcher updates itself.")
+            return
+        }
+        guard InstallQueue.enqueue(safe) else {
+            Logger.log("ℹ️ XPC: update-now for '\(safe)' is already queued — ignoring duplicate.")
+            reply(true, "'\(safe)' is already queued.")
+            return
+        }
+        Logger.log("▶️ XPC: update-now for label '\(safe)' requested — queued.")
+        reply(true, "Queued '\(safe)'.")
+        workQueue.async {
+            guard InstallQueue.remove(safe) else {
+                Logger.log("ℹ️ Update-now for '\(safe)' was cancelled before it started.")
+                return
+            }
+            PatcherScheduler(prefs: Preferences()).updateLabelNow(safe)
+        }
+    }
+
+    func installLabel(_ label: String, reply: @escaping (Bool, String) -> Void) {
+        guard let safe = validLabel(label) else {
             reply(false, "Invalid label name: '\(label)'")
             return
         }
