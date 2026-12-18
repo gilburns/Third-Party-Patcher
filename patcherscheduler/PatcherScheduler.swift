@@ -1305,6 +1305,54 @@ struct PatcherScheduler {
         }
     }
 
+    /// Updates one pending app now, for PatcherMenu's per-item install button:
+    /// `patcher ensure <label> --user-initiated` reuses a staged installer (or downloads
+    /// one), then applies it with the usual window and a quit prompt for an open app.
+    /// Unlike `ensureLabel` it is an ordinary update: no self-service history event or
+    /// webhook, and a failed install keeps its staged installer for the next apply.
+    func updateLabelNow(_ label: String) {
+        Logger.log("ℹ️ Update now: starting 'patcher ensure \(label) --user-initiated'")
+        // History dates are stored to the second; round down so this run's events count.
+        let started = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        // "update", not "install": Available Software adds the app to the Dock when an
+        // "install" phase ends, which is only right for a catalog install.
+        writeActivePhase("update", label: label, triggeredBy: "xpc")
+        runSubcommand("ensure", args: [label, "--user-initiated"])
+
+        let events = (LabelHistory.load(label: label)?.events ?? []).filter { $0.date >= started }
+        let applied = events.contains { $0.type == LabelHistoryEvent.EventType.applied }
+        let skippedTypes: Set<String> = [
+            LabelHistoryEvent.EventType.blockingProcessSkipped,
+            LabelHistoryEvent.EventType.blockingProcessScreenLocked,
+            LabelHistoryEvent.EventType.blockingProcessOtherUser,
+        ]
+        let skipped = !applied && events.contains { skippedTypes.contains($0.type) }
+        InstallQueue.recordOutcome(label: label, succeeded: applied, skipped: skipped)
+        clearActivePhase()
+
+        var state = SchedulerState.load()
+        var dirty = false
+        if state.firstPendingDate != nil && !hasStagedUpdates() {
+            state.firstPendingDate = nil
+            Logger.log("ℹ️ No staged updates remain — firstPendingDate cleared.")
+            dirty = true
+        }
+        if applied, Preferences().webhookSchedule.lowercased() == "immediate" {
+            runSubcommand("sendReport")
+            state.lastWebhookReportDate = Date()
+            dirty = true
+        }
+        if dirty { state.save() }
+
+        if applied {
+            Logger.log("✅ Update now complete for label '\(label)'")
+        } else if skipped {
+            Logger.log("⏭️ Update now for label '\(label)' skipped — the app was open.")
+        } else {
+            Logger.log("⚠️ Update now for label '\(label)' finished without installing.")
+        }
+    }
+
     /// Whether `patcher ensure` left the label installed. The apply phase records an
     /// `applied` history event only on success, so one after the `selfServiceInstall`
     /// event `ensureLabel` wrote before running means this install worked. Failing that,

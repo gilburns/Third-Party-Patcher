@@ -144,6 +144,9 @@
         }
       }
     },
+    "Download and install this update now" : {
+      "comment" : "Tooltip on the install button next to an app in the menu bar window's Pending Downloads list."
+    },
     "Download and verify any available updates" : {},
     "Download new Updates" : {},
     "Downloading %lld updates…" : {
@@ -200,6 +203,12 @@
     "Initial setup delay ends around %@" : {
       "comment" : "%@ = a date and time, already formatted."
     },
+    "Install this update now" : {
+      "comment" : "Tooltip on the install button next to an app in the menu bar window's Pending Updates list."
+    },
+    "Installing…" : {
+      "comment" : "Tooltip on the spinner that replaces an app's install button in the menu bar window while its update is waiting or installing."
+    },
     "Installs paused" : {
       "comment" : "Menu notice title: downloaded updates are not installed for now — the Mac is on battery, its battery is low, or it is on a metered network such as a personal hotspot."
     },
@@ -248,6 +257,9 @@
     },
     "Setting up for the first time" : {
       "comment" : "Menu notice title on a new install while the first update check is being prepared or run."
+    },
+    "Show details in Available Software" : {
+      "comment" : "Tooltip on the info button next to an app in the menu bar window's lists."
     },
     "Stage" : {
       "comment" : "Last Activity row: the phase that downloads and verifies updates ahead of installing."

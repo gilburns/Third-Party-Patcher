@@ -63,8 +63,9 @@ final class AvailableSoftwareViewModel: ObservableObject {
         pendingRequests.contains(label) || installQueue.contains(label)
     }
 
-    /// The label being installed right now, if the running phase is a self-service install.
-    var installingLabel: String? { activePhase == "install" ? activeLabel : nil }
+    /// The label being installed right now, if the running phase is a self-service install
+    /// or an update the user pushed through from PatcherMenu ("update").
+    var installingLabel: String? { activePhase == "install" || activePhase == "update" ? activeLabel : nil }
 
     /// Installs finished since launch (or since the list was cleared), newest first,
     /// one per label.

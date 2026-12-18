@@ -1803,7 +1803,7 @@ struct RollbackInstall: Equatable {
 /// those labels' cloned rollback installers, as at the hard deadline: no deferral prompt
 /// or per-app deferrals, running apps are asked to quit with a countdown and then quit,
 /// and nothing counts as a deferral or touches the forward-update failure counts.
-func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, daysPending: Int? = nil, userInitiated: Bool = false, silentApply: Bool = false, bypassIgnoreHomeFolder: Bool = false, rollback: [String: RollbackInstall]? = nil) {
+func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, daysPending: Int? = nil, userInitiated: Bool = false, silentApply: Bool = false, bypassIgnoreHomeFolder: Bool = false, askBeforeQuittingApps: Bool = false, rollback: [String: RollbackInstall]? = nil) {
     let applyStart = Date()
     let iso = ISO8601DateFormatter()
     let rollbackMode = rollback != nil
@@ -1848,6 +1848,14 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
     // A rollback can't wait: apps that would be skipped (defer) or only notified are asked
     // to quit with a countdown instead, as at the hard deadline.
     if rollbackMode, blockingAction == .defer_ || blockingAction == .notify {
+        blockingAction = .prompt
+    }
+    // The user asked for this one update now (PatcherMenu's per-item install): an open
+    // app gets the quit prompt rather than being quit unasked (kill) or skipped (defer,
+    // notify). `ignore` installs without quitting anything, so it stays.
+    if askBeforeQuittingApps, !rollbackMode,
+       blockingAction == .kill || blockingAction == .defer_ || blockingAction == .notify {
+        Logger.log("ℹ️ Apply: user asked for this update — open apps get the quit prompt (BlockingProcessAction '\(prefs.blockingProcessAction)' not used).")
         blockingAction = .prompt
     }
     let hardDeadlineReached = rollbackMode
@@ -5453,8 +5461,9 @@ func writeEnsureStatus(_ status: DialogText, fraction: Double? = nil) {
 ///
 /// Only an existing file is updated: the scheduler writes it before launching patcher
 /// and removes it after, so a patcher run from the command line leaves nothing behind.
-/// Self-service installs (`phase` = "install") keep their own status
-/// (`writeEnsureStatus`), so this stays out of the apply step inside `patcher ensure`.
+/// `patcher ensure` runs (`phase` = "install" for a catalog install, "update" for
+/// PatcherMenu's update-now) keep their own status (`writeEnsureStatus`), so this stays
+/// out of the apply step inside them.
 ///
 /// Writes are throttled — a full scan reports 1,000+ labels, and each write wakes the
 /// app's Config folder watcher — with a trailing write so a slow item still shows up.
@@ -5464,7 +5473,7 @@ enum PhaseProgress {
     /// Settled once: the scheduler writes the phase before launching patcher.
     static let isReporting: Bool = {
         guard let dict = readActivePhase(), let phase = dict["phase"] as? String else { return false }
-        return phase != "install"
+        return phase != "install" && phase != "update"
     }()
 
     private static let lock = NSLock()

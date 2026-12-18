@@ -2001,7 +2001,7 @@ private struct ActivityView: View {
 
     @ViewBuilder
     private func currentRow(phase: String, hasQueue: Bool) -> some View {
-        if phase == "install", let label = vm.activeLabel {
+        if phase == "install" || phase == "update", let label = vm.activeLabel {
             HStack(spacing: 12) {
                 appIcon(label)
                 VStack(alignment: .leading, spacing: 4) {
@@ -2087,6 +2087,13 @@ private struct ActivityView: View {
                 if outcome.succeeded {
                     Label("Installed", systemImage: "checkmark.circle.fill")
                         .font(.caption).foregroundStyle(.green)
+                } else if outcome.skipped == true {
+                    Label {
+                        Text("Skipped — the app was open", comment: "Activity pane: an update the user asked for wasn't installed because the app was open and wasn't quit.")
+                    } icon: {
+                        Image(systemName: "forward.circle.fill")
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Label {
                         Text("Couldn't install", comment: "Activity pane: a queued install finished without installing the app.")
