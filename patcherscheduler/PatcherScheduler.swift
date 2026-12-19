@@ -153,7 +153,8 @@ struct PatcherScheduler {
         // ── Internet connectivity check ───────────────────────────────────────
         // Performed once, only when at least one phase requires the network.
         // Verifies real internet access AND rules out captive-portal situations
-        // by confirming the response body from captive.apple.com says "Success".
+        // by confirming the response body from captive.apple.com says "Success",
+        // falling back to www.apple.com/library/test/success.html when it doesn't.
         // apply is intentionally excluded — it runs from already-staged files.
         // lightScan is included because scanSingleLabel (called on hits) needs the network.
         let networkPhaseDue = scanDue || lightScanDue || checkDue || gitHubRetryDue || stageRuns || metadataDue || selfUpdateDue
@@ -839,32 +840,61 @@ struct PatcherScheduler {
     // MARK: - Helpers
 
     /// Returns true when the device has working internet access and is not behind
-    /// a captive portal.  Makes a synchronous GET to https://captive.apple.com and
-    /// confirms the body contains "Success" — exactly what Apple's own connectivity
-    /// probe uses.  A captive-portal redirect returns different HTML, so it is
-    /// treated the same as no connectivity.
+    /// a captive portal.  Probes https://captive.apple.com and confirms the body
+    /// contains "Success" — exactly what Apple's own connectivity probe uses.  If
+    /// that fails, a second probe of https://www.apple.com/library/test/success.html
+    /// (a different host, served by Apple's CDN) tells a blocked or unresolvable
+    /// captive.apple.com apart from no connectivity: if the second probe succeeds
+    /// the internet is reachable and the cycle proceeds.  Only when both fail is the
+    /// device treated as offline.  A captive portal intercepts both, so it still
+    /// reads as no connectivity.
     private func isInternetAvailable() -> Bool {
-        guard let url = URL(string: "https://captive.apple.com") else { return false }
+        guard let primaryFailure = probeConnectivity("https://captive.apple.com") else {
+            Logger.log("ℹ️ Connectivity: internet available.")
+            return true
+        }
+
+        guard let fallbackFailure = probeConnectivity("https://www.apple.com/library/test/success.html") else {
+            Logger.log("⚠️ Connectivity: captive.apple.com check failed (\(primaryFailure)) but "
+                       + "www.apple.com responded — internet available; captive.apple.com may be "
+                       + "blocked or failing to resolve on this network.")
+            return true
+        }
+
+        Logger.log("ℹ️ Connectivity: check failed (no route or captive portal) — "
+                   + "captive.apple.com: \(primaryFailure); www.apple.com: \(fallbackFailure).")
+        return false
+    }
+
+    /// Makes a synchronous GET to `urlString` and returns nil when it answers HTTP 200
+    /// with a body containing "Success", otherwise a short description of the failure
+    /// for the log.
+    private func probeConnectivity(_ urlString: String) -> String? {
+        guard let url = URL(string: urlString) else { return "invalid URL" }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
 
-        var available = false
+        var failure: String? = "no response"
         let semaphore = DispatchSemaphore(value: 0)
 
         URLSession.shared.dataTask(with: request) { data, response, error in
             defer { semaphore.signal() }
-            guard error == nil,
-                  let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  let body = data.flatMap({ String(data: $0, encoding: .utf8) }) else { return }
-            available = body.contains("Success")
+            if let error {
+                failure = error.localizedDescription
+                return
+            }
+            guard let http = response as? HTTPURLResponse else { return }
+            guard http.statusCode == 200 else {
+                failure = "HTTP \(http.statusCode)"
+                return
+            }
+            let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            failure = body.contains("Success") ? nil : "unexpected response body"
         }.resume()
 
         semaphore.wait()
-        Logger.log(available
-            ? "ℹ️ Connectivity: internet available."
-            : "ℹ️ Connectivity: check failed (no route or captive portal).")
-        return available
+        return failure
     }
 
     @discardableResult
