@@ -2287,8 +2287,10 @@ private struct ActivityView: View {
         }
     }
 
+    /// The catalog only holds OptionalLabels, so scans, checks and updates of other labels
+    /// fall back to the icon the rest of the app uses.
     private func appIcon(_ label: String) -> some View {
-        CachedAsyncImage(url: catalogItem(label)?.iconURL) { img in
+        CachedAsyncImage(url: catalogItem(label)?.iconURL ?? resolveIconURL(for: label)) { img in
             img.resizable().scaledToFit()
                 .clipShape(RoundedRectangle(cornerRadius: 8))
         } placeholder: {
