@@ -295,6 +295,36 @@ final class AvailableSoftwareViewModel: ObservableObject {
         }
     }
 
+    /// Installs one pending update now, the same way PatcherMenu's per-row button does:
+    /// the daemon queues it with self-service installs and runs `patcher ensure <label>
+    /// --user-initiated` (staged installer reused, apply window, no deferral prompt). It
+    /// reports as phase "update", so `installingLabel` covers it.
+    func updateLabelNow(_ label: String) {
+        guard !isQueued(label), label != installingLabel else { return }
+        pendingRequests.insert(label)
+
+        if xpcConnection == nil { setupXPCConnection() }
+        guard let proxy = xpcConnection?.remoteObjectProxyWithErrorHandler({ [weak self] error in
+            NSLog("AvailableSoftware XPC error (update-now): %@", error.localizedDescription)
+            Task { @MainActor [weak self] in
+                self?.xpcConnection = nil
+                self?.pendingRequests.remove(label)
+            }
+        }) as? PatcherXPCProtocol else {
+            NSLog("AvailableSoftware XPC: failed to obtain proxy for updateLabelNow '\(label)'")
+            pendingRequests.remove(label)
+            return
+        }
+        proxy.updateLabelNow(label) { [weak self] success, message in
+            NSLog("AvailableSoftware XPC updateLabelNow reply: success=%d message=%@", success, message)
+            Task { @MainActor [weak self] in
+                // The daemon has written install_queue.json by the time it replies.
+                self?.reloadActivity()
+                self?.pendingRequests.remove(label)
+            }
+        }
+    }
+
     /// Removes a queued install before it starts.
     func cancelQueuedInstall(_ label: String) {
         if xpcConnection == nil { setupXPCConnection() }

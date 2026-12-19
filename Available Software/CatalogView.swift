@@ -1409,13 +1409,10 @@ private struct PendingUpdateDetailView: View {
                                 Label("Staged \(date, format: .relative(presentation: .named))", systemImage: "clock")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
-                            Label("Ready to install", systemImage: "arrow.down.circle.fill")
-                                .font(.caption).foregroundStyle(.orange)
+                            statusText
                         }
                         Spacer(minLength: 12)
-                        Button("Apply All Updates") { vm.triggerApply() }
-                            .buttonStyle(.borderedProminent).controlSize(.large)
-                            .disabled(vm.activeLabel != nil)
+                        installControl
                     }
                     .padding(.bottom, 8)
 
@@ -1438,6 +1435,74 @@ private struct PendingUpdateDetailView: View {
             }
         }
         .task { metadata = loadLabelMetadata(for: patch.id) }
+    }
+
+    private var isInstalling: Bool { vm.installingLabel == patch.id }
+    private var isQueued: Bool     { vm.isQueued(patch.id) }
+    /// The update was applied (here or by a scheduled run) while this page was open.
+    private var isApplied: Bool    { !vm.stagedPatches.contains { $0.id == patch.id } }
+
+    @ViewBuilder
+    private var statusText: some View {
+        if isInstalling {
+            Label(vm.activeStatus ?? String(localized: "Installing…"), systemImage: "arrow.down.circle")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if isQueued {
+            Label("Queued — waiting for another operation to complete…", systemImage: "clock")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if isApplied {
+            Label {
+                Text("Version \(patch.newVersion) installed")
+            } icon: {
+                Image(systemName: "checkmark.circle.fill")
+            }
+            .font(.caption).foregroundStyle(.green)
+        } else {
+            Label("Ready to install", systemImage: "arrow.down.circle.fill")
+                .font(.caption).foregroundStyle(.orange)
+        }
+    }
+
+    /// Installs just this update, like PatcherMenu's per-row button. When an admin has
+    /// turned that button off (ShowMenuInstallItemAction), the page keeps the old
+    /// apply-everything button instead.
+    @ViewBuilder
+    private var installControl: some View {
+        if !vm.preferences.showMenuInstallItemAction {
+            Button("Apply All Updates") { vm.triggerApply() }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(vm.activeLabel != nil)
+        } else if isInstalling {
+            HStack(spacing: 6) {
+                if let fraction = vm.activeFraction {
+                    ProgressView(value: min(max(fraction, 0), 1))
+                        .progressViewStyle(.circular)
+                        .scaleEffect(0.8)
+                } else {
+                    ProgressView().scaleEffect(0.8)
+                }
+                Text(vm.activeStatus ?? String(localized: "Installing…")).font(.callout).foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        } else if isQueued {
+            Label("Queued…", systemImage: "clock")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        } else {
+            Button {
+                vm.updateLabelNow(patch.id)
+            } label: {
+                if isApplied {
+                    Text("Installed")
+                } else {
+                    Text("Install Update", comment: "Button on a pending update's details page in Available Software that installs just that update now.")
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(isApplied)
+            .keyboardShortcut(.init("i", modifiers: [.command]))
+        }
     }
 }
 

@@ -233,6 +233,9 @@
     "Install" : {
       "comment" : "Button: install this app."
     },
+    "Install Update" : {
+      "comment" : "Button on a pending update's details page in Available Software that installs just that update now."
+    },
     "Installed" : {
       "comment" : "Button title / sidebar row: the app is already installed."
     },
