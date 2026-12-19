@@ -446,6 +446,10 @@ INSTALL="force"
 autoload is-at-least
 installedOSversion=$(sw_vers -productVersion)
 
+# Set default key used for app version check
+# some labels will override this.
+versionKey="CFBundleShortVersionString"
+
 # Read contents of the label into variable
 labelFile=$(/bin/cat "${fullPathToLabel}")
 
