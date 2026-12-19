@@ -35,6 +35,8 @@ SCRIPTS_DIR="$BUILD_DIR/scripts"
 
 LAUNCHDAEMON_LABEL="com.gilburns.patcher.scheduler"
 LAUNCHDAEMON_SRC="$PROJECT_DIR/LaunchDaemon/${LAUNCHDAEMON_LABEL}.plist"
+UNINSTALLER_SRC="$PROJECT_DIR/Uninstaller/tpp-uninstall.zsh"
+UNINSTALLER_NAME="tpp-uninstall"
 INSTALL_BIN_DIR="/usr/local/bin/tpp"
 APPLICATIONS_DIR="/Applications"
 LAUNCHDAEMON_DIR="/Library/LaunchDaemons"
@@ -70,6 +72,16 @@ if [[ ! -f "$LAUNCHDAEMON_SRC" ]]; then
     print "❌  LaunchDaemon plist not found: $LAUNCHDAEMON_SRC" >&2
     exit 1
 fi
+
+if [[ ! -f "$UNINSTALLER_SRC" ]]; then
+    print "❌  Uninstaller script not found: $UNINSTALLER_SRC" >&2
+    exit 1
+fi
+
+zsh -n "$UNINSTALLER_SRC" || {
+    print "❌  Uninstaller script has a syntax error: $UNINSTALLER_SRC" >&2
+    exit 1
+}
 
 print "✅  Prerequisites satisfied — building v${VERSION}"
 
@@ -303,6 +315,9 @@ for SCHEME in "${SCHEMES[@]}"; do
     install -m 0755 "$RELEASE_DIR/$SCHEME" "$PAYLOAD_DIR${INSTALL_BIN_DIR}/$SCHEME"
 done
 
+# Uninstaller script — kept in step with the preinstall below (both stop the same jobs)
+install -m 0755 "$UNINSTALLER_SRC" "$PAYLOAD_DIR${INSTALL_BIN_DIR}/${UNINSTALLER_NAME}"
+
 # ditto preserves bundle structure, extended attributes, and resource forks
 ditto "$RELEASE_DIR/PatcherMenu.app"         "$PAYLOAD_DIR${INSTALL_BIN_DIR}/PatcherMenu.app"
 ditto "$RELEASE_DIR/PatcherNotifier.app"     "$PAYLOAD_DIR${INSTALL_BIN_DIR}/PatcherNotifier.app"
@@ -313,7 +328,9 @@ install -m 0644 "$LAUNCHDAEMON_SRC" "$PAYLOAD_DIR${LAUNCHDAEMON_DIR}/${LAUNCHDAE
 # ── Pre/postinstall scripts ───────────────────────────────────────────────────
 #
 #  preinstall:  unloads the scheduler and the per-user agents, and quits
-#               Available Software, before binaries are replaced (safe upgrade)
+#               Available Software, before binaries are replaced (safe upgrade).
+#               Uninstaller/tpp-uninstall.zsh stops the same things: keep the
+#               two in step when a job, agent or app is added.
 #  postinstall: loads the scheduler and the per-user agents after the new files
 #               are in place
 #
