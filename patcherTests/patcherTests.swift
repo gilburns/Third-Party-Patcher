@@ -1116,6 +1116,36 @@ struct SelfUpdateTests {
         #expect(!Preferences(testPrefs: [:]).selfUpdateEnabled)
         #expect(Preferences(testPrefs: ["SelfUpdateEnabled": true]).selfUpdateEnabled)
     }
+
+    @Test func postApplyCommandPrefs() {
+        let none = Preferences(testPrefs: [:])
+        #expect(none.postApplyCommand.isEmpty)
+        #expect(none.postApplyCommandMinimumIntervalMinutes == 15)
+        let set = Preferences(testPrefs: ["PostApplyCommand": "  /usr/local/bin/jamf recon\n",
+                                          "PostApplyCommandMinimumIntervalMinutes": -5])
+        #expect(set.postApplyCommand == "/usr/local/bin/jamf recon")
+        #expect(set.postApplyCommandMinimumIntervalMinutes == 0)
+    }
+
+    @Test func postApplyCommandRecordsLabelsOnce() {
+        var state = PostApplyCommandState()
+        state.record(["zoom", "firefox"])
+        state.record(["firefox", "slack"])
+        #expect(state.pendingLabels == ["zoom", "firefox", "slack"])
+    }
+
+    @Test func postApplyCommandDueRules() {
+        let now = Date()
+        var state = PostApplyCommandState()
+        #expect(!state.isDue(now: now, minimumIntervalMinutes: 15))          // nothing pending
+        state.record(["zoom"])
+        #expect(state.isDue(now: now, minimumIntervalMinutes: 15))           // never ran
+        state.lastRunDate = now.addingTimeInterval(-5 * 60)
+        #expect(!state.isDue(now: now, minimumIntervalMinutes: 15))          // ran 5 min ago
+        #expect(state.isDue(now: now, minimumIntervalMinutes: 0))            // no minimum
+        state.lastRunDate = now.addingTimeInterval(-16 * 60)
+        #expect(state.isDue(now: now, minimumIntervalMinutes: 15))
+    }
 }
 
 // MARK: - Package ID guard

@@ -58,6 +58,7 @@
 			membershipExceptions = (
 				FocusDetector.swift,
 				PatcherScheduler.swift,
+				PostApplyCommandRunner.swift,
 				SchedulerState.swift,
 				StatusReporter.swift,
 			);
