@@ -184,6 +184,9 @@
     "Done" : {
       "comment" : "Button: close the diagnostic sheet."
     },
+    "Download and install this update now" : {
+      "comment" : "Tooltip on the Install Update button on a pending download's details page in Available Software."
+    },
     "Download and verify any available updates" : {
 
     },

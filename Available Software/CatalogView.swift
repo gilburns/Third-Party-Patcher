@@ -634,7 +634,8 @@ struct CatalogView: View {
                 }
             case .pendingDownloads:
                 if let app = selectedManagedApp {
-                    ManagedAppDetailView(app: app, backLabel: "Pending Downloads", onBack: { selectedManagedApp = nil })
+                    ManagedAppDetailView(app: app, backLabel: "Pending Downloads", showsInstallUpdate: true,
+                                         onBack: { selectedManagedApp = nil })
                         .environmentObject(vm)
                 } else {
                     let stagedIDs = Set(vm.stagedPatches.map { $0.id })
@@ -1701,9 +1702,23 @@ private struct PendingDownloadsGrid: View {
 private struct ManagedAppDetailView: View {
     let app: AvailableSoftwareViewModel.ManagedApp
     var backLabel: LocalizedStringKey = "Software Details"
+    /// Pending Downloads: offer an Install Update button that downloads and installs this
+    /// one update now, like PatcherMenu's per-row button (ShowMenuInstallItemAction).
+    var showsInstallUpdate = false
     let onBack: () -> Void
     @EnvironmentObject var vm: AvailableSoftwareViewModel
     @State private var metadata: LabelMetadata?
+
+    /// The app's status as of the latest scan, so the page follows an update made while
+    /// it is open.
+    private var updateStatus: String {
+        vm.managedApps.first { $0.id == app.id }?.updateStatus ?? app.updateStatus
+    }
+    private var offersInstallUpdate: Bool {
+        showsInstallUpdate && vm.preferences.showMenuInstallItemAction
+    }
+    private var isInstalling: Bool { vm.installingLabel == app.id }
+    private var isQueued: Bool     { vm.isQueued(app.id) }
 
     private var appHistory: [AvailableSoftwareViewModel.HistoryEntry] {
         vm.updateHistory.filter { $0.label == app.id }
@@ -1745,33 +1760,22 @@ private struct ManagedAppDetailView: View {
                             }
                             Label(app.id, systemImage: "tag")
                                 .font(.caption).foregroundStyle(.secondary)
-                            switch app.updateStatus {
-                            case "upToDate":
-                                Label("Up to Date", systemImage: "checkmark.circle.fill")
-                                    .font(.caption).foregroundStyle(.green)
-                            case "updateRequired":
-                                Label("Update Available", systemImage: "arrow.up.circle.fill")
-                                    .font(.caption).foregroundStyle(.orange)
-                            case "userSpace":
-                                Label("Out of Scope — installed in user space", systemImage: "house.circle")
+                            if offersInstallUpdate && isInstalling {
+                                Label(vm.activeStatus ?? String(localized: "Installing…"), systemImage: "arrow.down.circle")
                                     .font(.caption).foregroundStyle(.secondary)
-                            case "held":
-                                Label("Held at this version by your IT team", systemImage: "pause.circle.fill")
-                                    .font(.caption).foregroundStyle(.indigo)
-                            default:
-                                Label("Status Unknown", systemImage: "questionmark.circle")
+                            } else if offersInstallUpdate && isQueued {
+                                Label("Queued — waiting for another operation to complete…", systemImage: "clock")
                                     .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                statusLabel
                             }
                         }
                         Spacer(minLength: 12)
+                        if offersInstallUpdate {
+                            installControl
+                        }
                         if let appPath = app.primaryAppPath {
-                            Button("Open") {
-                                NSWorkspace.shared.open(URL(fileURLWithPath: appPath))
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
-                            .disabled(!pathIsAvailable(appPath))
-                            .help(pathIsAvailable(appPath) ? Text(verbatim: "") : Text("Volume not mounted"))
+                            openButton(appPath)
                         }
                     }
                     .padding(.bottom, 8)
@@ -1791,6 +1795,84 @@ private struct ManagedAppDetailView: View {
             }
         }
         .task { metadata = loadLabelMetadata(for: app.id) }
+    }
+
+    @ViewBuilder
+    private var statusLabel: some View {
+        switch updateStatus {
+        case "upToDate":
+            Label("Up to Date", systemImage: "checkmark.circle.fill")
+                .font(.caption).foregroundStyle(.green)
+        case "updateRequired":
+            Label("Update Available", systemImage: "arrow.up.circle.fill")
+                .font(.caption).foregroundStyle(.orange)
+        case "userSpace":
+            Label("Out of Scope — installed in user space", systemImage: "house.circle")
+                .font(.caption).foregroundStyle(.secondary)
+        case "held":
+            Label("Held at this version by your IT team", systemImage: "pause.circle.fill")
+                .font(.caption).foregroundStyle(.indigo)
+        default:
+            Label("Status Unknown", systemImage: "questionmark.circle")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// Download and install this one update now. Once the update is applied, the button
+    /// stays as a disabled "Installed" until the user leaves the page.
+    @ViewBuilder
+    private var installControl: some View {
+        if isInstalling {
+            HStack(spacing: 6) {
+                if let fraction = vm.activeFraction {
+                    ProgressView(value: min(max(fraction, 0), 1))
+                        .progressViewStyle(.circular)
+                        .scaleEffect(0.8)
+                } else {
+                    ProgressView().scaleEffect(0.8)
+                }
+                Text(vm.activeStatus ?? String(localized: "Installing…")).font(.callout).foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        } else if isQueued {
+            Label("Queued…", systemImage: "clock")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        } else {
+            let applied = updateStatus != "updateRequired"
+            Button {
+                vm.updateLabelNow(app.id)
+            } label: {
+                if applied {
+                    Text("Installed")
+                } else {
+                    Text("Install Update", comment: "Button on a pending update's details page in Available Software that installs just that update now.")
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(applied)
+            .keyboardShortcut(.init("i", modifiers: [.command]))
+            .help(applied ? Text(verbatim: "")
+                          : Text("Download and install this update now",
+                                 comment: "Tooltip on the Install Update button on a pending download's details page in Available Software."))
+        }
+    }
+
+    /// Prominent on its own; a plain bordered button next to Install Update.
+    @ViewBuilder
+    private func openButton(_ appPath: String) -> some View {
+        let button = Button("Open") {
+            NSWorkspace.shared.open(URL(fileURLWithPath: appPath))
+        }
+        .controlSize(.large)
+        .disabled(!pathIsAvailable(appPath))
+        .help(pathIsAvailable(appPath) ? Text(verbatim: "") : Text("Volume not mounted"))
+        if offersInstallUpdate {
+            button.buttonStyle(.bordered)
+        } else {
+            button.buttonStyle(.borderedProminent)
+        }
     }
 
     private var locationSection: some View {
