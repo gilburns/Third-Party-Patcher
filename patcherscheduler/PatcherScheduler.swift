@@ -386,6 +386,11 @@ struct PatcherScheduler {
             dirty = true
         }
 
+        // ── Post-apply command ────────────────────────────────────────────────
+        // After both apply passes, so a quiet pass and the dialog pass share one run.
+        // Also sends a run held back by the minimum interval on an earlier cycle.
+        runPostApplyCommandIfDue()
+
         // ── Self-update ───────────────────────────────────────────────────────
         // Last, after state is saved: a handoff installs the pkg from a separate launchd
         // job, and the pkg's preinstall stops this daemon partway through. Nothing may be
@@ -1328,6 +1333,7 @@ struct PatcherScheduler {
         }
 
         if dirty { state.save() }
+        runPostApplyCommandIfDue()
     }
 
 
@@ -1372,6 +1378,7 @@ struct PatcherScheduler {
         InstallQueue.recordOutcome(label: label, succeeded: succeeded)
         clearActivePhase()
         sendSelfServiceWebhook(label: label, prefs: prefs)
+        runPostApplyCommandIfDue()
         if succeeded {
             Logger.log("✅ Self-service install complete for label '\(label)'")
         } else {
@@ -1417,6 +1424,7 @@ struct PatcherScheduler {
             dirty = true
         }
         if dirty { state.save() }
+        runPostApplyCommandIfDue()
 
         if applied {
             Logger.log("✅ Update now complete for label '\(label)'")

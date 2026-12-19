@@ -165,6 +165,22 @@ struct Preferences {
     var selfUpdateEnabled: Bool {
         prefs["SelfUpdateEnabled"] as? Bool ?? false
     }
+
+    /// A shell command run as root after updates are installed, for example
+    /// `/usr/local/bin/jamf recon` to update Jamf Pro inventory. Runs with `/bin/zsh -c`,
+    /// once for everything installed by a scheduler cycle or on-demand install, with
+    /// PATCHER_UPDATED_LABELS (space-separated) and PATCHER_UPDATED_COUNT in its
+    /// environment. Empty (the default) turns it off.
+    var postApplyCommand: String {
+        (prefs["PostApplyCommand"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Minimum minutes between two PostApplyCommand runs. A run held back by this waits
+    /// for a later scheduler cycle; nothing installed is left out. 0 means no minimum.
+    /// Default 15.
+    var postApplyCommandMinimumIntervalMinutes: Int {
+        max(0, prefs["PostApplyCommandMinimumIntervalMinutes"] as? Int ?? 15)
+    }
     
     /// Space-separated list of label name patterns to ignore during a scan.
     /// Supports `*` and `?` wildcards (e.g. `"google* microsoft*"`).

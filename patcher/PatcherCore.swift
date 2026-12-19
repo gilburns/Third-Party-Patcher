@@ -2044,6 +2044,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
         dialog?.launchProgressDialog(items: dialogItems)
 
         var appliedCount = 0
+        var appliedLabels: [String] = []   // for PostApplyCommand
         var nothingToInstallCount = 0
         var skippedCount = 0
         var failedCount = 0
@@ -2413,6 +2414,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                 finishRollback(label: label, fromVersion: priorInstalledVersion, toVersion: appNewVersion)
                 dialog?.setSuccess(item: dialogItem, toVersion: appNewVersion)
                 appliedCount += 1
+                appliedLabels.append(label)
                 if shouldRelaunchBlockedApp, let uid = dialog?.promptUID ?? consoleUserUID {
                     relaunchApp(foundInstalls: foundInstalls, uid: uid)
                 }
@@ -2470,6 +2472,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                 dialog?.setSuccess(item: dialogItem, toVersion: effectiveToVersion)
                 Logger.log("✅ Successfully installed \(label)")
                 appliedCount += 1
+                appliedLabels.append(label)
                 if silentApply { quietInstalled.append((dialogItem, effectiveToVersion)) }
                 applyFailedAttempts.removeValue(forKey: label)
                 applyBrokenVersions.removeValue(forKey: label)
@@ -2521,6 +2524,13 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
         // is immediate — no fixed sleep delay.
         let timeout: TimeInterval? = prefs.unattendedExit ? TimeInterval(prefs.unattendedExitSeconds) : nil
         dialog?.waitForDialog(timeout: timeout)
+
+        // The scheduler runs PostApplyCommand once its work ends, so a quiet pass and the
+        // dialog pass that follows it share one run.
+        if !appliedLabels.isEmpty, !prefs.postApplyCommand.isEmpty {
+            PostApplyCommandState.recordInstalled(appliedLabels)
+            Logger.log("ℹ️ PostApplyCommand: recorded \(appliedLabels.count) installed label(s) for the scheduler to report.")
+        }
 
         // If any label was skipped due to a blocking process, count that as a deferral.
         // This keeps the deadline counter accurate even when the user didn't see the prompt.
