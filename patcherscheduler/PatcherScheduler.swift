@@ -153,8 +153,8 @@ struct PatcherScheduler {
         // ── Internet connectivity check ───────────────────────────────────────
         // Performed once, only when at least one phase requires the network.
         // Verifies real internet access AND rules out captive-portal situations
-        // by confirming the response body from captive.apple.com says "Success",
-        // falling back to www.apple.com/library/test/success.html when it doesn't.
+        // with a plain-HTTP probe of captive.apple.com (as macOS does), falling back
+        // to https://www.apple.com/library/test/success.html on a network error.
         // apply is intentionally excluded — it runs from already-staged files.
         // lightScan is included because scanSingleLabel (called on hits) needs the network.
         let networkPhaseDue = scanDue || lightScanDue || checkDue || gitHubRetryDue || stageRuns || metadataDue || selfUpdateDue
@@ -840,61 +840,105 @@ struct PatcherScheduler {
     // MARK: - Helpers
 
     /// Returns true when the device has working internet access and is not behind
-    /// a captive portal.  Probes https://captive.apple.com and confirms the body
-    /// contains "Success" — exactly what Apple's own connectivity probe uses.  If
-    /// that fails, a second probe of https://www.apple.com/library/test/success.html
-    /// (a different host, served by Apple's CDN) tells a blocked or unresolvable
-    /// captive.apple.com apart from no connectivity: if the second probe succeeds
-    /// the internet is reachable and the cycle proceeds.  Only when both fail is the
-    /// device treated as offline.  A captive portal intercepts both, so it still
-    /// reads as no connectivity.
+    /// a captive portal.
+    ///
+    /// The primary probe is plain HTTP to http://captive.apple.com/hotspot-detect.html,
+    /// the same check macOS itself uses.  Captive portals intercept plain HTTP, so
+    /// behind one the probe gets the portal's redirect or login page back right away
+    /// and the portal is reported as such.  Over HTTPS a portal can't present a valid
+    /// certificate, so the request just fails or hangs until it times out.  Probing
+    /// HTTP only decides whether to try the network; the downloads themselves stay
+    /// HTTPS and verified.
+    ///
+    /// If the primary probe gets a network error or an unexpected HTTP status (no
+    /// route, DNS failure, timeout, outbound port 80 blocked), a second probe of
+    /// https://www.apple.com/library/test/success.html tells a blocked or unresolvable
+    /// captive.apple.com apart from no connectivity.  The fallback is skipped when a
+    /// portal is detected, since it would only hang behind the portal.
     private func isInternetAvailable() -> Bool {
-        guard let primaryFailure = probeConnectivity("https://captive.apple.com") else {
+        let primary = probeConnectivity("http://captive.apple.com/hotspot-detect.html")
+        let primaryFailure: String
+        switch primary {
+        case .success:
             Logger.log("ℹ️ Connectivity: internet available.")
             return true
+        case .captivePortal(let detail):
+            Logger.log("⚠️ Connectivity: captive portal detected (\(detail)) — treating as no internet.")
+            return false
+        case .failure(let detail):
+            primaryFailure = detail
         }
 
-        guard let fallbackFailure = probeConnectivity("https://www.apple.com/library/test/success.html") else {
+        switch probeConnectivity("https://www.apple.com/library/test/success.html") {
+        case .success:
             Logger.log("⚠️ Connectivity: captive.apple.com check failed (\(primaryFailure)) but "
                        + "www.apple.com responded — internet available; captive.apple.com may be "
                        + "blocked or failing to resolve on this network.")
             return true
+        case .captivePortal(let detail), .failure(let detail):
+            Logger.log("ℹ️ Connectivity: check failed (no route or captive portal) — "
+                       + "captive.apple.com: \(primaryFailure); www.apple.com: \(detail).")
+            return false
         }
-
-        Logger.log("ℹ️ Connectivity: check failed (no route or captive portal) — "
-                   + "captive.apple.com: \(primaryFailure); www.apple.com: \(fallbackFailure).")
-        return false
     }
 
-    /// Makes a synchronous GET to `urlString` and returns nil when it answers HTTP 200
-    /// with a body containing "Success", otherwise a short description of the failure
-    /// for the log.
-    private func probeConnectivity(_ urlString: String) -> String? {
-        guard let url = URL(string: urlString) else { return "invalid URL" }
+    /// Outcome of one connectivity probe.
+    private enum ProbeResult {
+        /// HTTP 200 with a body containing "Success".
+        case success
+        /// A redirect, or a 200 with some other page: something on the network
+        /// answered in the server's place.
+        case captivePortal(String)
+        /// A network error, or no usable response.
+        case failure(String)
+    }
+
+    /// Refuses redirects so a portal's 30x comes back as the response itself rather
+    /// than being followed, possibly to an HTTPS login page that would then fail on
+    /// its certificate and look like a plain network error.
+    private final class RedirectBlocker: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    /// Makes a synchronous GET to `urlString` and classifies the answer.
+    private func probeConnectivity(_ urlString: String) -> ProbeResult {
+        guard let url = URL(string: urlString) else { return .failure("invalid URL") }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
 
-        var failure: String? = "no response"
+        let session = URLSession(configuration: .ephemeral, delegate: RedirectBlocker(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        var result: ProbeResult = .failure("no response")
         let semaphore = DispatchSemaphore(value: 0)
 
-        URLSession.shared.dataTask(with: request) { data, response, error in
+        session.dataTask(with: request) { data, response, error in
             defer { semaphore.signal() }
             if let error {
-                failure = error.localizedDescription
+                result = .failure(error.localizedDescription)
                 return
             }
             guard let http = response as? HTTPURLResponse else { return }
-            guard http.statusCode == 200 else {
-                failure = "HTTP \(http.statusCode)"
-                return
+            switch http.statusCode {
+            case 200:
+                let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                result = body.contains("Success") ? .success : .captivePortal("unexpected page returned")
+            case 300..<400:
+                let target = http.value(forHTTPHeaderField: "Location").flatMap { URL(string: $0)?.host } ?? "unknown host"
+                result = .captivePortal("HTTP \(http.statusCode) redirect to \(target)")
+            default:
+                result = .failure("HTTP \(http.statusCode)")
             }
-            let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            failure = body.contains("Success") ? nil : "unexpected response body"
         }.resume()
 
         semaphore.wait()
-        return failure
+        return result
     }
 
     @discardableResult
