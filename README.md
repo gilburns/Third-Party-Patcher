@@ -138,6 +138,7 @@ Three command-line tools are installed to `/usr/local/bin/tpp/`:
 | `patcher` | Runs individual patching phases on demand |
 | `patcherscheduler` | Daemon entrypoint; also provides a `status` subcommand |
 | `patcherreport` | Generates patch compliance reports |
+| `tpp-uninstall` | Removes Third Party Patcher completely (`sudo /usr/local/bin/tpp/tpp-uninstall`) |
 
 Optional user-facing apps:
 
