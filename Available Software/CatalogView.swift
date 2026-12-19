@@ -1435,7 +1435,7 @@ private struct PendingUpdateDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .task { metadata = loadLabelMetadata(for: patch.id) }
+        .task(id: patch.id) { metadata = loadLabelMetadata(for: patch.id) }
     }
 
     private var isInstalling: Bool { vm.installingLabel == patch.id }
@@ -1794,7 +1794,7 @@ private struct ManagedAppDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .task { metadata = loadLabelMetadata(for: app.id) }
+        .task(id: app.id) { metadata = loadLabelMetadata(for: app.id) }
     }
 
     @ViewBuilder
@@ -2372,7 +2372,7 @@ private struct AppHistoryDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .task { metadata = loadLabelMetadata(for: label) }
+        .task(id: label) { metadata = loadLabelMetadata(for: label) }
     }
 }
 
