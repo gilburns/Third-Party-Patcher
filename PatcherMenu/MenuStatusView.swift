@@ -244,17 +244,7 @@ struct MenuStatusView: View {
                 Spacer()
 
                 if vm.preferences.showAvailableSoftwareButton {
-                    Button {
-                        openInAvailableSoftware(.pendingUpdates(label: nil))
-                    } label: {
-                        Label("Available Software", systemImage: "app.gift")
-                            .font(.caption)
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.accessoryBar)
-                    .foregroundStyle(.foreground)
-                    .controlSize(.small)
-                    .help("Open Available Software…")
+                    AvailableSoftwareButton(open: openInAvailableSoftware)
                 } else {
                     Spacer()
                 }
@@ -926,8 +916,7 @@ private extension View {
     }
 
     /// The row buttons (install now, details): a square version of the hover highlight the
-    /// Run Now and Available Software buttons get from `.accessoryBar`, whose side padding
-    /// would leave wide gaps between these icons.
+    /// Run Now button gets from `.accessoryBar`, whose side padding would leave wide gaps between these icons.
     func rowActionButtonStyle() -> some View {
         buttonStyle(RowIconButtonStyle())
     }
@@ -942,6 +931,44 @@ private extension View {
                 default:                          break
                 }
             }
+    }
+}
+
+/// A split button: clicking the title opens Available Software at Pending Updates, and the
+/// chevron on its right offers other panes to open directly.
+///
+/// `.accessoryBar`, which Run Now uses, gives a split button a permanent gray bezel. So this
+/// is borderless, with one hover highlight behind both halves to look like a single button.
+private struct AvailableSoftwareButton: View {
+    let open: (DeepLink) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Menu {
+            // Same names as the panes in Available Software's sidebar.
+            Button("All Applications") { open(.all) }
+            Button("Software History") { open(.history(label: nil)) }
+            Divider()
+            Button("About") { open(.about) }
+        } label: {
+            Label("Available Software", systemImage: "app.gift")
+                .font(.caption)
+        } primaryAction: {
+            open(.pendingUpdates(label: nil))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .foregroundStyle(.foreground)
+        .controlSize(.small)
+        .fixedSize()
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
+        .background(
+            RoundedRectangle(cornerRadius: 5)
+                .fill(Color.primary.opacity(hovering ? 0.1 : 0))
+        )
+        .onHover { hovering = $0 }
+        .help("Open Available Software…")
     }
 }
 

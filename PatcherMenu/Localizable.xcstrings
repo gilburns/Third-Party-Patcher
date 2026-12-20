@@ -24,8 +24,14 @@
         }
       }
     },
+    "About" : {
+      "comment" : "Menu item on the Available Software button. Opens that app's About pane; use the same translation as its sidebar."
+    },
     "Actions" : {
       "comment" : "Section header in the menu bar popover."
+    },
+    "All Applications" : {
+      "comment" : "Menu item on the Available Software button. Opens that app's All Applications pane; use the same translation as its sidebar."
     },
     "All apps up to date" : {},
     "Apply" : {
@@ -260,6 +266,9 @@
     },
     "Show details in Available Software" : {
       "comment" : "Tooltip on the info button next to an app in the menu bar window's lists."
+    },
+    "Software History" : {
+      "comment" : "Menu item on the Available Software button. Opens that app's Software History pane; use the same translation as its sidebar."
     },
     "Stage" : {
       "comment" : "Last Activity row: the phase that downloads and verifies updates ahead of installing."
