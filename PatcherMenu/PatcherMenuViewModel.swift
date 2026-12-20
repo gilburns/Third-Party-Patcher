@@ -78,6 +78,7 @@ final class PatcherMenuViewModel: ObservableObject {
     struct StagedPatch: Identifiable {
         let id: String          // Installomator label key
         let displayName: String
+        let installedVersion: String?   // empty when not installed yet
         let newVersion: String
         let stagedDate: Date?
         let installPaths: [String]
@@ -86,6 +87,7 @@ final class PatcherMenuViewModel: ObservableObject {
     struct DetectedPatch: Identifiable {
         let id: String          // Installomator label key
         let displayName: String
+        let installedVersion: String?   // empty when not installed yet
         let availableVersion: String?
         let installPaths: [String]
     }
@@ -579,12 +581,15 @@ final class PatcherMenuViewModel: ObservableObject {
 
     private func loadStagedPatches() -> [StagedPatch] {
         let patches = StagedCache.entries().map { entry in
-            StagedPatch(
+            let discovered = discoveredPlist(for: entry.label) ?? [:]
+            let name = discovered["name"] as? String ?? ""
+            return StagedPatch(
                 id: entry.label,
-                displayName: discoveredDisplayName(for: entry.label) ?? entry.label,
+                displayName: name.isEmpty ? entry.label : name,
+                installedVersion: discovered["installedVersion"] as? String,
                 newVersion: entry.appNewVersion,
                 stagedDate: entry.stagedDate,
-                installPaths: discoveredInstallPaths(for: entry.label)
+                installPaths: installPaths(from: discovered)
             )
         }
 
@@ -641,7 +646,9 @@ final class PatcherMenuViewModel: ObservableObject {
 
             let version = dict["appNewVersion"] as? String
             let name = dict["name"] as? String ?? label
-            patches.append(DetectedPatch(id: label, displayName: name, availableVersion: version,
+            patches.append(DetectedPatch(id: label, displayName: name,
+                                         installedVersion: dict["installedVersion"] as? String,
+                                         availableVersion: version,
                                          installPaths: installPaths(from: dict)))
         }
         return patches.sorted {
@@ -685,23 +692,11 @@ final class PatcherMenuViewModel: ObservableObject {
         func applyBrokenVersion(for label: String) -> String? { applyBroken[label] }
     }
 
-    private func discoveredDisplayName(for label: String) -> String? {
+    private func discoveredPlist(for label: String) -> [String: Any]? {
         let url = AppConstants.patcherDiscoveredFolderURL
             .appendingPathComponent("\(label).plist")
-        guard let data = try? Data(contentsOf: url),
-              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-              let name = dict["name"] as? String, !name.isEmpty
-        else { return nil }
-        return name
-    }
-
-    private func discoveredInstallPaths(for label: String) -> [String] {
-        let url = AppConstants.patcherDiscoveredFolderURL
-            .appendingPathComponent("\(label).plist")
-        guard let data = try? Data(contentsOf: url),
-              let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
-        else { return [] }
-        return installPaths(from: dict)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
     }
 
     /// The recorded install paths the apply phase would actually patch. Mirrors
