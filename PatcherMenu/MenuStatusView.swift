@@ -329,18 +329,9 @@ struct MenuStatusView: View {
                 }
             } else {
                 ForEach(vm.stagedPatches) { patch in
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 6, height: 6)
-                        Text(patch.displayName)
-                            .font(.subheadline)
-                        Spacer()
-                        Text(patch.newVersion)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    PendingUpdateRow(color: .orange, name: patch.displayName,
+                                     installedVersion: patch.installedVersion,
+                                     newVersion: patch.newVersion)
                     .revealOnModifierClick(
                         app: { revealInFinder(patch.installPaths) },
                         cache: { openCacheFolder(patch.id) }
@@ -354,6 +345,51 @@ struct MenuStatusView: View {
                     .detailsButton(enabled: vm.preferences.showAvailableSoftwareButton) {
                         openInAvailableSoftware(.pendingUpdates(label: patch.id))
                     }
+                }
+            }
+        }
+    }
+
+    /// An app in the Pending Updates or Pending Downloads list: “1.0.0 → 1.0.1” after the
+    /// name, or only the new version when the installed one is unknown or the pair doesn't
+    /// fit on one line. The tooltip then still shows both.
+    private struct PendingUpdateRow: View {
+        let color: Color
+        let name: String
+        let installedVersion: String?
+        let newVersion: String
+
+        private var versionChange: String? {
+            guard let installedVersion, !installedVersion.isEmpty,
+                  !newVersion.isEmpty, installedVersion != newVersion else { return nil }
+            return "\(installedVersion) → \(newVersion)"
+        }
+
+        var body: some View {
+            if let versionChange {
+                ViewThatFits(in: .horizontal) {
+                    row(version: versionChange)
+                    row(version: newVersion)
+                        .help(Text(verbatim: versionChange))
+                }
+            } else {
+                row(version: newVersion)
+            }
+        }
+
+        private func row(version: String) -> some View {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 6, height: 6)
+                Text(verbatim: name)
+                    .font(.subheadline)
+                Spacer()
+                if !version.isEmpty {
+                    Text(verbatim: version)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
         }
@@ -541,20 +577,9 @@ struct MenuStatusView: View {
                     .padding(.bottom, 2)
             }
             ForEach(vm.detectedPatches) { patch in
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(Color.blue)
-                        .frame(width: 6, height: 6)
-                    Text(patch.displayName)
-                        .font(.subheadline)
-                    Spacer()
-                    if let version = patch.availableVersion, !version.isEmpty {
-                        Text(version)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
+                PendingUpdateRow(color: .blue, name: patch.displayName,
+                                 installedVersion: patch.installedVersion,
+                                 newVersion: patch.availableVersion ?? "")
                 .revealOnModifierClick(
                     app: { revealInFinder(patch.installPaths) },
                     cache: { openCacheFolder(patch.id) }
