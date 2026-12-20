@@ -2584,6 +2584,11 @@ private struct AboutPanelView: View {
         ).count
     }
 
+    /// Set by INFOPLIST_KEY_NSHumanReadableCopyright in the build settings.
+    private var copyright: String? {
+        (Bundle.main.object(forInfoDictionaryKey: "NSHumanReadableCopyright") as? String)?.nilIfEmpty
+    }
+
     private var installomatorVersion: String {
         (try? String(contentsOf: AppConstants.installomatorVersionFileURL, encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2620,6 +2625,10 @@ private struct AboutPanelView: View {
                             .font(.title2).fontWeight(.semibold)
                         Text("Version \(AppConstants.patcherVersion)")
                             .font(.subheadline).foregroundStyle(.secondary)
+                        if let copyright {
+                            Text(verbatim: copyright)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
                 .padding(.top, -20)
