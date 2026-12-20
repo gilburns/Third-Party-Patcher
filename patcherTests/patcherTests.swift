@@ -962,17 +962,16 @@ struct NotificationTargetingTests {
 
 struct AvailableSoftwareButtonTests {
 
-    @Test func shownWhenNoPreferencesExist() {
+    @Test func shownByDefault() {
         #expect(Preferences(testPrefs: [:], usingBuiltInDefaults: true).showAvailableSoftwareButton)
+        #expect(Preferences(testPrefs: ["LogVerbose": true]).showAvailableSoftwareButton)
     }
 
-    @Test func hiddenWhenPreferencesExistWithoutOptionalLabels() {
-        #expect(!Preferences(testPrefs: ["LogVerbose": true]).showAvailableSoftwareButton)
-        #expect(!Preferences(testPrefs: ["OptionalLabels": "  "]).showAvailableSoftwareButton)
-    }
-
-    @Test func shownWhenOptionalLabelsDefined() {
-        #expect(Preferences(testPrefs: ["OptionalLabels": "zoom slack"]).showAvailableSoftwareButton)
+    @Test func explicitPreferenceWinsWhateverOptionalLabelsSays() {
+        #expect(!Preferences(testPrefs: ["ShowAvailableSoftwareButton": false,
+                                         "OptionalLabels": "zoom slack"]).showAvailableSoftwareButton)
+        #expect(Preferences(testPrefs: ["ShowAvailableSoftwareButton": true,
+                                        "OptionalLabels": ""]).showAvailableSoftwareButton)
     }
 }
 

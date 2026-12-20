@@ -390,14 +390,6 @@ struct Preferences {
         prefs["RemovalNotifyUser"] as? Bool ?? true
     }
 
-    /// Whether PatcherMenu offers the Available Software button. Shown when OptionalLabels
-    /// lists at least one label, or when no preferences file exists at all — an unconfigured
-    /// Mac still gets the Managed Software view. Once any managed or local preferences are
-    /// defined, an empty OptionalLabels hides the button.
-    var showAvailableSoftwareButton: Bool {
-        !optionalLabels.isEmpty || usingBuiltInDefaults
-    }
-    
     /// GitHub personal access token used to authenticate api.github.com requests made while
     /// labels resolve. Unauthenticated requests are limited to 60 per hour per public IP —
     /// shared by every Mac behind the same NAT — and a full scan can exceed that on its own.
@@ -1041,6 +1033,14 @@ struct Preferences {
     /// contact would only be the placeholder values, so the button is hidden.
     var showHelpButton: Bool {
         prefs["ShowHelpButton"] as? Bool ?? !usingBuiltInDefaults
+    }
+
+    /// When true, PatcherMenu shows the Available Software button and the per-row details
+    /// buttons, and clicking a notification opens Available Software. Independent of
+    /// OptionalLabels: with an empty catalog the app still shows the managed software views.
+    /// Defaults to true.
+    var showAvailableSoftwareButton: Bool {
+        prefs["ShowAvailableSoftwareButton"] as? Bool ?? true
     }
 
     /// When true, the "Download new Updates" option is shown in the Run Now menu.
