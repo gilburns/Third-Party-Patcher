@@ -1008,20 +1008,7 @@ struct PatcherScheduler {
     }
 
     func isWithinPatchingWindow(now: Date) -> Bool {
-        let start = prefs.patchingStartTime
-        let end   = prefs.patchingEndTime
-        guard !start.isEmpty, !end.isEmpty else { return true }
-
-        let cal = Calendar.current
-        let nowMin = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
-
-        func toMin(_ hhmm: String) -> Int? {
-            let parts = hhmm.split(separator: ":").compactMap { Int($0) }
-            guard parts.count == 2 else { return nil }
-            return parts[0] * 60 + parts[1]
-        }
-        guard let s = toMin(start), let e = toMin(end) else { return true }
-        return nowMin >= s && nowMin <= e
+        PatchSchedule(prefs: prefs).isWithinPatchingWindow(now: now)
     }
 
     private func formatted(_ date: Date) -> String {

@@ -461,6 +461,63 @@ struct ShouldRunTests {
 }
 
 
+// MARK: - nextApplyDate
+
+struct NextApplyDateTests {
+
+    private func date(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+        Calendar.current.date(from: DateComponents(year: 2026, month: 9, day: day, hour: hour, minute: minute))!
+    }
+
+    private func next(_ prefs: [String: Any] = [:], last: Date?, expiry: Date? = nil,
+                      labels: [String: Date] = [:], staged: Set<String> = ["a", "b"],
+                      pending: Date? = nil, now: Date) -> Date? {
+        var all: [String: Any] = ["ApplyIntervalHours": 4, "MonthlyPatchingCadenceEnabled": false, "DeadlineDaysHard": 0]
+        all.merge(prefs) { $1 }
+        return PatchSchedule(prefs: Preferences(testPrefs: all)).nextApplyDate(
+            firstPendingDate: pending ?? date(1, 8), lastApplyDate: last, deferralExpiry: expiry,
+            labelExpiries: labels, stagedLabels: staged, now: now)
+    }
+
+    @Test func blockingSkipWithoutExpiryUsesApplyInterval() {
+        #expect(next(last: date(14, 9), now: date(14, 10)) == date(14, 13))
+        // An expiry consumed by the last apply changes nothing.
+        #expect(next(last: date(14, 9), expiry: date(14, 8), now: date(14, 10)) == date(14, 13))
+    }
+
+    @Test func activeDeferralWinsOverInterval() {
+        #expect(next(last: date(14, 9), expiry: date(14, 11), now: date(14, 10)) == date(14, 11))
+        #expect(next(last: date(14, 9), expiry: date(14, 20), now: date(14, 10)) == date(14, 20))
+    }
+
+    @Test func appDeferrals() {
+        #expect(next(last: date(14, 9), labels: ["a": date(14, 11)], now: date(14, 10)) == date(14, 11))
+        #expect(next(last: date(14, 9), labels: ["a": date(14, 18)], now: date(14, 10)) == date(14, 13))
+        // Every pending app deferred: wait for the first to end.
+        #expect(next(last: date(14, 9), labels: ["a": date(14, 18), "b": date(14, 20)], now: date(14, 10)) == date(14, 18))
+    }
+
+    @Test func neverAppliedIsDueSincePending() {
+        #expect(next(last: nil, pending: date(14, 9), now: date(14, 10)) == date(14, 9))
+    }
+
+    // The second Tuesday of September 2026 is the 8th.
+    private let monthly: [String: Any] = [
+        "MonthlyPatchingCadenceEnabled": true, "PatchingWeekday": 3, "PatchingWeekOfMonth": 2,
+        "PatchingStartTime": "09:00", "PatchingEndTime": "17:00",
+    ]
+
+    @Test func monthlyCadence() {
+        #expect(next(monthly, last: nil, now: date(7, 10)) == nil)                          // before patch day
+        #expect(next(monthly, last: date(1, 9), now: date(8, 7)) == date(8, 9))             // window not open yet
+        #expect(next(monthly, last: date(8, 10), now: date(8, 11)) == date(9, 0))           // already ran today
+        #expect(next(monthly, last: date(8, 10), expiry: date(8, 12), now: date(8, 11)) == date(8, 12))
+        #expect(next(monthly, last: date(8, 16), expiry: date(8, 18), now: date(8, 17)) == date(9, 0)) // ends after window
+        #expect(next(monthly, last: date(9, 9), now: date(9, 10)) == date(9, 13))           // after patch day
+    }
+}
+
+
 // MARK: - isWithinPatchingWindow
 
 struct PatchingWindowTests {
