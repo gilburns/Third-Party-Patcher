@@ -32,6 +32,14 @@ DERIVED_DATA="$BUILD_DIR/DerivedData"
 RELEASE_DIR="$DERIVED_DATA/Build/Products/Release"
 PAYLOAD_DIR="$BUILD_DIR/payload"
 SCRIPTS_DIR="$BUILD_DIR/scripts"
+RESOURCES_DIR="$BUILD_DIR/resources"
+LICENSE_SRC="$PROJECT_DIR/LICENSE"
+
+PKG_ID="com.gilburns.patcher"
+MIN_MACOS="15.0"   # keep in step with MACOSX_DEPLOYMENT_TARGET in the Xcode project
+COMPONENT_PKG_NAME="patcher-component.pkg"
+COMPONENT_PKG="$BUILD_DIR/$COMPONENT_PKG_NAME"
+DISTRIBUTION_XML="$BUILD_DIR/distribution.xml"
 
 LAUNCHDAEMON_LABEL="com.gilburns.patcher.scheduler"
 LAUNCHDAEMON_SRC="$PROJECT_DIR/LaunchDaemon/${LAUNCHDAEMON_LABEL}.plist"
@@ -78,6 +86,11 @@ if [[ ! -f "$UNINSTALLER_SRC" ]]; then
     exit 1
 fi
 
+if [[ ! -f "$LICENSE_SRC" ]]; then
+    print "❌  License file not found: $LICENSE_SRC" >&2
+    exit 1
+fi
+
 zsh -n "$UNINSTALLER_SRC" || {
     print "❌  Uninstaller script has a syntax error: $UNINSTALLER_SRC" >&2
     exit 1
@@ -88,7 +101,7 @@ print "✅  Prerequisites satisfied — building v${VERSION}"
 # ── Clean build directory ─────────────────────────────────────────────────────
 
 rm -rf "$BUILD_DIR"
-mkdir -p "$DERIVED_DATA" "$SCRIPTS_DIR"
+mkdir -p "$DERIVED_DATA" "$SCRIPTS_DIR" "$RESOURCES_DIR"
 
 # ── Build each tool ───────────────────────────────────────────────────────────
 #
@@ -412,12 +425,56 @@ POSTINSTALL
 
 chmod +x "$SCRIPTS_DIR/preinstall" "$SCRIPTS_DIR/postinstall"
 
-# ── Build and sign pkg ────────────────────────────────────────────────────────
+# ── Installer resources ───────────────────────────────────────────────────────
 #
-#  pkgbuild --sign produces a signed component pkg.
+#  Shown by Installer.app as the Read Me and License steps. Command-line and MDM
+#  installs don't display them.
 
 print ""
-print "📦 Building and signing pkg..."
+print "📄 Creating installer resources..."
+
+install -m 0644 "$LICENSE_SRC" "$RESOURCES_DIR/license.txt"
+
+cat > "$RESOURCES_DIR/readme.txt" << README
+Third Party Patcher ${VERSION}
+
+Third Party Patcher (TPP) keeps third-party Mac apps up to date. It finds the apps installed on this Mac, checks for new versions, downloads updates in the background and installs them, asking the user first when an app needs to quit. Updates are driven by Installomator labels, and IT administrators can manage all settings with MDM.
+
+WHAT THIS PACKAGE INSTALLS
+
+${INSTALL_BIN_DIR}
+  - patcher: finds, downloads and installs updates
+  - patcherscheduler: runs each patching phase on schedule
+  - patcherreport: reports patching status and history
+  - PatcherMenu.app: optional menu bar app showing update status
+  - PatcherNotifier.app: shows notifications to users
+  - ${UNINSTALLER_NAME}: removes Third Party Patcher
+
+${APPLICATIONS_DIR}
+  - Available Software.app: self-service catalog and update status
+
+${LAUNCHDAEMON_DIR}
+  - ${LAUNCHDAEMON_LABEL}.plist: starts the scheduler in the background
+
+The scheduler starts when installation finishes. If Available Software is open, it is closed during installation.
+
+TO UNINSTALL
+
+Run this command in Terminal:
+
+sudo ${INSTALL_BIN_DIR}/${UNINSTALLER_NAME}
+
+MORE INFORMATION
+
+https://thirdpartypatcher.org
+README
+
+# ── Build component pkg ───────────────────────────────────────────────────────
+#
+#  Left unsigned: it is only an input to productbuild, which signs the final pkg.
+
+print ""
+print "📦 Building component pkg..."
 
 # Create the component plist
 pkgbuild --analyze --root "$PAYLOAD_DIR" "$BUILD_DIR/patcher-component.plist"
@@ -429,10 +486,58 @@ plutil -replace BundleIsRelocatable -bool NO "$BUILD_DIR/patcher-component.plist
 pkgbuild \
     --root           "$PAYLOAD_DIR" \
     --scripts        "$SCRIPTS_DIR" \
-    --identifier     "com.gilburns.patcher" \
+    --identifier     "$PKG_ID" \
     --version        "$VERSION" \
     --install-location "/" \
     --component-plist "$BUILD_DIR/patcher-component.plist" \
+    "$COMPONENT_PKG"
+
+print "✅  Component pkg built"
+
+# ── Build and sign distribution pkg ───────────────────────────────────────────
+#
+#  The distribution file is what makes Installer show the resources; passing
+#  --resources alone only embeds them.
+#  hostArchitectures lists arm64 so Apple silicon Macs don't ask for Rosetta.
+#  allowed-os-versions blocks the install on macOS older than the apps support.
+#  The pkg-ref id must stay equal to the component's identifier: SelfUpdater
+#  looks for it to recognize Third Party Patcher's own pkg.
+
+print ""
+print "📦 Building and signing distribution pkg..."
+
+cat > "$DISTRIBUTION_XML" << DISTRIBUTION
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>Third Party Patcher</title>
+    <readme file="readme.txt" mime-type="text/plain"/>
+    <license file="license.txt" mime-type="text/plain"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="${MIN_MACOS}"/>
+        </allowed-os-versions>
+    </volume-check>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="${PKG_ID}"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="${PKG_ID}" visible="false">
+        <pkg-ref id="${PKG_ID}"/>
+    </choice>
+    <pkg-ref id="${PKG_ID}" version="${VERSION}" onConclusion="none">${COMPONENT_PKG_NAME}</pkg-ref>
+</installer-gui-script>
+DISTRIBUTION
+
+productbuild \
+    --distribution   "$DISTRIBUTION_XML" \
+    --resources      "$RESOURCES_DIR" \
+    --package-path   "$BUILD_DIR" \
+    --identifier     "$PKG_ID" \
+    --version        "$VERSION" \
     --sign           "$INSTALLER_SIGN_ID" \
     --timestamp \
     "$PKG_OUTPUT"
