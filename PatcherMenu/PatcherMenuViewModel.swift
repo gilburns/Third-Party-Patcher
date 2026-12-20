@@ -54,9 +54,10 @@ final class PatcherMenuViewModel: ObservableObject {
         var userDeferralCount: Int = 0
         var timedOutDeferralCount: Int = 0
         var blockingProcessDeferralCount: Int = 0
+        var labelExpiries: [String: Date] = [:]
 
         private enum CodingKeys: String, CodingKey {
-            case expiryDate, count, userDeferralCount, timedOutDeferralCount, blockingProcessDeferralCount
+            case expiryDate, count, userDeferralCount, timedOutDeferralCount, blockingProcessDeferralCount, labelExpiries
         }
 
         // Lenient decode — the split counters were added after the first releases,
@@ -68,6 +69,7 @@ final class PatcherMenuViewModel: ObservableObject {
             userDeferralCount            = try c.decodeIfPresent(Int.self, forKey: .userDeferralCount) ?? 0
             timedOutDeferralCount        = try c.decodeIfPresent(Int.self, forKey: .timedOutDeferralCount) ?? 0
             blockingProcessDeferralCount = try c.decodeIfPresent(Int.self, forKey: .blockingProcessDeferralCount) ?? 0
+            labelExpiries                = try c.decodeIfPresent([String: Date].self, forKey: .labelExpiries) ?? [:]
         }
     }
 
@@ -179,15 +181,23 @@ final class PatcherMenuViewModel: ObservableObject {
 
     /// Approximately when the next apply prompt will appear.
     /// Coarsely bucketed — no exact countdown — because the prompt fires on the next
-    /// scheduler cycle (up to 10 min) after the deferral expires.
-    /// Returns nil once the deferral has been expired long enough that the scheduler
-    /// has almost certainly run already.
+    /// scheduler cycle (up to 10 min) after apply comes due: when a deferral ends, or
+    /// `ApplyIntervalHours` after an apply that skipped open apps.
+    /// Returns nil when nothing is staged, and once apply is more than a cycle overdue:
+    /// the prompt is already up, or something else (such as battery power) is holding it.
     var nextPromptWait: ApproximateWait? {
-        guard let expiry = deferralState?.expiryDate else { return nil }
-        let remaining = expiry.timeIntervalSince(Date())
-        // Scheduler cycle is 600 s. After expiry the prompt fires on the next wake,
-        // so "soon" honestly covers both the tail of the deferral and the post-expiry window.
-        guard remaining > -600 else { return nil }  // expired more than one full cycle ago — scheduler has run
+        guard hasPendingPatches,
+              let due = schedule.nextApplyDate(
+                firstPendingDate: schedulerState?.firstPendingDate,
+                lastApplyDate:    schedulerState?.lastApplyDate,
+                deferralExpiry:   deferralState?.expiryDate,
+                labelExpiries:    deferralState?.labelExpiries ?? [:],
+                stagedLabels:     Set(stagedPatches.map(\.id)))
+        else { return nil }
+        let remaining = due.timeIntervalSince(Date())
+        // Scheduler cycle is 600 s. Once due, the prompt fires on the next wake,
+        // so "soon" honestly covers both the last minutes of the wait and the cycle after it.
+        guard remaining > -600 else { return nil }
         return ApproximateWait(remaining: remaining)
     }
 

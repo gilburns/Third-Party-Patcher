@@ -104,6 +104,98 @@ struct PatchSchedule {
         return daysPendingForDeadline(firstPendingDate: firstPendingDate, now: now) >= limit
     }
 
+    // MARK: - Next apply
+
+    /// When the scheduler will next be due to run apply (and so prompt the user), or nil
+    /// when nothing is pending or the monthly patch day hasn't arrived. May be in the past
+    /// when apply is overdue. Mirrors the gates in `PatcherScheduler`'s apply phase; keep
+    /// the two in step.
+    ///
+    /// A deferral with an expiry prompts when it ends. Without one (apps skipped because
+    /// they were open, or a partly finished apply), apply retries after `ApplyIntervalHours`.
+    func nextApplyDate(firstPendingDate: Date?,
+                       lastApplyDate: Date?,
+                       deferralExpiry: Date?,
+                       labelExpiries: [String: Date],
+                       stagedLabels: Set<String>,
+                       now: Date = Date()) -> Date? {
+        guard let firstPending = firstPendingDate,
+              deadlineReference(firstPendingDate: firstPending, now: now) != nil else { return nil }
+        let cal = Calendar.current
+
+        var due: Date
+        if let expiry = deferralExpiry, expiry > now {
+            due = expiry
+        } else if let lastApply = lastApplyDate {
+            due = lastApply.addingTimeInterval(TimeInterval(prefs.applyIntervalHours * 3600))
+            if prefs.monthlyPatchingCadenceEnabled,
+               let target = monthlyTargetDate(for: now), cal.isDate(now, inSameDayAs: target) {
+                // Patch day ignores the interval: apply runs once, then not again until
+                // tomorrow unless a deferral ends.
+                if !cal.isDate(lastApply, inSameDayAs: now) {
+                    due = target
+                } else if let tomorrow = startOfNextDay(after: now) {
+                    due = max(due, tomorrow)
+                }
+            }
+            // A deferral that ends after the last apply brings the next one forward.
+            let ends = (labelExpiries.values + [deferralExpiry].compactMap { $0 }).filter { $0 > lastApply }
+            if let firstEnd = ends.min() { due = min(due, firstEnd) }
+        } else {
+            due = firstPending
+        }
+        due = max(due, firstPending)
+
+        // With every pending app deferred on its own, apply waits for the first to end.
+        if !stagedLabels.isEmpty, !isHardDeadlineReached(firstPendingDate: firstPending, now: now) {
+            let active = stagedLabels.compactMap { labelExpiries[$0] }.filter { $0 > now }
+            if active.count == stagedLabels.count, let firstEnd = active.min() { due = max(due, firstEnd) }
+        }
+
+        return prefs.monthlyPatchingCadenceEnabled ? movedIntoMonthlySchedule(due) : due
+    }
+
+    /// `date`, or the next time the monthly cadence allows apply: not before the month's
+    /// patch day, and on patch day only within the patching window.
+    private func movedIntoMonthlySchedule(_ date: Date) -> Date {
+        guard let target = monthlyTargetDate(for: date) else { return date }
+        let cal = Calendar.current
+        let earliest = max(date, target)
+        guard cal.isDate(earliest, inSameDayAs: target), let window = patchingWindowMinutes else { return earliest }
+        let minute = cal.component(.hour, from: earliest) * 60 + cal.component(.minute, from: earliest)
+        if minute < window.start {
+            return cal.date(bySettingHour: window.start / 60, minute: window.start % 60, second: 0, of: earliest) ?? earliest
+        }
+        if minute > window.end { return startOfNextDay(after: earliest) ?? earliest }
+        return earliest
+    }
+
+    private func startOfNextDay(after date: Date) -> Date? {
+        let cal = Calendar.current
+        return cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: date))
+    }
+
+    // MARK: - Patching window
+
+    /// The patch-day window in minutes after midnight, or nil when there is no (valid) window.
+    private var patchingWindowMinutes: (start: Int, end: Int)? {
+        func minutes(_ hhmm: String) -> Int? {
+            let parts = hhmm.split(separator: ":").compactMap { Int($0) }
+            return parts.count == 2 ? parts[0] * 60 + parts[1] : nil
+        }
+        guard let start = minutes(prefs.patchingStartTime),
+              let end   = minutes(prefs.patchingEndTime) else { return nil }
+        return (start, end)
+    }
+
+    /// True when `now` falls in the patching window, or no valid window is configured.
+    func isWithinPatchingWindow(now: Date) -> Bool {
+        guard let window = patchingWindowMinutes else { return true }
+        let cal = Calendar.current
+        let minute = cal.component(.hour, from: now) * 60 + cal.component(.minute, from: now)
+        return minute >= window.start && minute <= window.end
+    }
+
     // MARK: - Aggressive patch-day deferral options
 
     /// Returns the deferral time options (in minutes) available at `now`.
