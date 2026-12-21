@@ -194,6 +194,11 @@ struct ApplyListView: View {
     /// While choosing, the rows still checked (rows without a checkbox always install).
     private var installCount: Int { session.items.count - session.selectableIDs.intersection(model.deselected).count }
 
+    /// The row being installed now, which the list keeps in view.
+    private var workingItemID: DialogSession.Item.ID? {
+        choosing ? nil : session.items.first { $0.status == .working }?.id
+    }
+
     private var primaryTitle: String {
         guard let button = session.button else { return "" }
         guard choosing, !session.selectableIDs.isEmpty else { return button.label.text }
@@ -221,15 +226,25 @@ struct ApplyListView: View {
                         .padding(.bottom, 12)
                 }
 
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(session.items) { item in
-                            ItemRow(item: item, isChecked: checkBinding(for: item))
-                                .disabled(model.deferLocked)
-                            if item.id != session.items.last?.id { Divider().padding(.leading, 64) }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(session.items) { item in
+                                ItemRow(item: item, isChecked: checkBinding(for: item))
+                                    .disabled(model.deferLocked)
+                                    .id(item.id)
+                                if item.id != session.items.last?.id { Divider().padding(.leading, 64) }
+                            }
                         }
+                        .padding(.horizontal, 12)
                     }
-                    .padding(.horizontal, 12)
+                    // Follow the install: when the next app starts, bring its row into view.
+                    // A nil anchor scrolls only as far as needed, so rows already on screen
+                    // don't move the list.
+                    .onChange(of: workingItemID) { _, id in
+                        guard let id else { return }
+                        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: nil) }
+                    }
                 }
                 .background(Color(nsColor: .controlBackgroundColor))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
