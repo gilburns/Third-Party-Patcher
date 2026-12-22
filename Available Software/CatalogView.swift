@@ -1347,7 +1347,8 @@ private struct PendingUpdatesGrid: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(patch.displayName)
                                         .font(.subheadline).fontWeight(.semibold).lineLimit(2)
-                                    Label("→ \(patch.newVersion)", systemImage: "arrow.down.circle")
+                                    PendingVersionLabel(installedVersion: patch.installedVersion,
+                                                        newVersion: patch.newVersion)
                                         .font(.caption).foregroundStyle(.orange)
                                     if let date = patch.stagedDate {
                                         Text("Staged \(date, format: .relative(presentation: .named))")
@@ -1417,17 +1418,8 @@ private struct PendingUpdateDetailView: View {
                     }
                     .padding(.bottom, 8)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Update").font(.headline)
-                        Divider()
-                        HStack(spacing: 24) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Available Version").font(.caption).foregroundStyle(.secondary)
-                                Text(patch.newVersion).font(.title3).fontWeight(.semibold)
-                                    .foregroundStyle(.orange)
-                            }
-                        }
-                    }
+                    UpdateVersionSection(installedVersion: patch.installedVersion,
+                                         availableVersion: patch.newVersion)
 
                     MetadataInfoSections(metadata: metadata)
                 }
@@ -1685,7 +1677,8 @@ private struct PendingDownloadsGrid: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(app.displayName)
                                         .font(.subheadline).fontWeight(.semibold).lineLimit(2)
-                                    Label("Update Available", systemImage: "arrow.down.circle")
+                                    PendingVersionLabel(installedVersion: app.installedVersion,
+                                                        newVersion: app.availableVersion)
                                         .font(.caption).foregroundStyle(.orange)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1694,6 +1687,73 @@ private struct PendingDownloadsGrid: View {
                     }
                 }
                 .padding(12)
+            }
+        }
+    }
+}
+
+/// The version line on a Pending Updates or Pending Downloads tile: “1.0.0 → 1.0.1” when
+/// both versions are known, falling back to “→ 1.0.1” (with both in the tooltip) when the
+/// pair doesn't fit, and to “Update Available” when the new version is unknown.
+private struct PendingVersionLabel: View {
+    let installedVersion: String?
+    let newVersion: String?
+
+    var body: some View {
+        if let newVersion, !newVersion.isEmpty {
+            if let installed = installedVersion, !installed.isEmpty, installed != newVersion {
+                ViewThatFits(in: .horizontal) {
+                    Label {
+                        Text("\(installed) → \(newVersion)", comment: "Pending update or download tile. First %@ = installed version, second = the version it updates to.")
+                            .lineLimit(1)
+                    } icon: {
+                        Image(systemName: "arrow.down.circle")
+                    }
+                    Label("→ \(newVersion)", systemImage: "arrow.down.circle")
+                        .lineLimit(1)
+                        .help(Text(verbatim: "\(installed) → \(newVersion)"))
+                }
+            } else {
+                Label("→ \(newVersion)", systemImage: "arrow.down.circle")
+                    .lineLimit(1)
+            }
+        } else {
+            Label("Update Available", systemImage: "arrow.down.circle")
+        }
+    }
+}
+
+/// The “Update” section on a pending update's or pending download's detail page: the
+/// installed version, when known, beside the version it updates to.
+private struct UpdateVersionSection: View {
+    let installedVersion: String?
+    let availableVersion: String
+
+    private var installed: String? {
+        guard let installedVersion, !installedVersion.isEmpty,
+              installedVersion != availableVersion else { return nil }
+        return installedVersion
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Update").font(.headline)
+            Divider()
+            HStack(alignment: .bottom, spacing: 24) {
+                if let installed {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Installed Version").font(.caption).foregroundStyle(.secondary)
+                        Text(installed).font(.title3).fontWeight(.semibold)
+                    }
+                    Image(systemName: "arrow.right")
+                        .font(.title3).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Available Version").font(.caption).foregroundStyle(.secondary)
+                    Text(availableVersion).font(.title3).fontWeight(.semibold)
+                        .foregroundStyle(.orange)
+                }
             }
         }
     }
@@ -1711,9 +1771,10 @@ private struct ManagedAppDetailView: View {
 
     /// The app's status as of the latest scan, so the page follows an update made while
     /// it is open.
-    private var updateStatus: String {
-        vm.managedApps.first { $0.id == app.id }?.updateStatus ?? app.updateStatus
+    private var currentApp: AvailableSoftwareViewModel.ManagedApp {
+        vm.managedApps.first { $0.id == app.id } ?? app
     }
+    private var updateStatus: String { currentApp.updateStatus }
     private var offersInstallUpdate: Bool {
         showsInstallUpdate && vm.preferences.showMenuInstallItemAction
     }
@@ -1779,6 +1840,11 @@ private struct ManagedAppDetailView: View {
                         }
                     }
                     .padding(.bottom, 8)
+
+                    if updateStatus == "updateRequired", let available = currentApp.availableVersion {
+                        UpdateVersionSection(installedVersion: currentApp.installedVersion,
+                                             availableVersion: available)
+                    }
 
                     MetadataInfoSections(metadata: metadata)
 
