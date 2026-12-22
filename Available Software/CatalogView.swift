@@ -626,7 +626,8 @@ struct CatalogView: View {
             switch filterMode {
             case .pendingUpdates:
                 if let patch = selectedStagedPatch {
-                    PendingUpdateDetailView(patch: patch, onBack: { selectedStagedPatch = nil })
+                    SoftwareDetailView(label: patch.id, backLabel: "Pending Updates", staged: patch,
+                                       onBack: { selectedStagedPatch = nil })
                         .environmentObject(vm)
                 } else {
                     PendingUpdatesGrid(patches: vm.stagedPatches, onSelect: { selectedStagedPatch = $0 })
@@ -634,8 +635,8 @@ struct CatalogView: View {
                 }
             case .pendingDownloads:
                 if let app = selectedManagedApp {
-                    ManagedAppDetailView(app: app, backLabel: "Pending Downloads", showsInstallUpdate: true,
-                                         onBack: { selectedManagedApp = nil })
+                    SoftwareDetailView(label: app.id, backLabel: "Pending Downloads", managed: app,
+                                       onBack: { selectedManagedApp = nil })
                         .environmentObject(vm)
                 } else {
                     let stagedIDs = Set(vm.stagedPatches.map { $0.id })
@@ -645,7 +646,7 @@ struct CatalogView: View {
                 }
             case .managedSoftware:
                 if let app = selectedManagedApp {
-                    ManagedAppDetailView(app: app, onBack: { selectedManagedApp = nil })
+                    SoftwareDetailView(label: app.id, managed: app, onBack: { selectedManagedApp = nil })
                         .environmentObject(vm)
                 } else {
                     ManagedSoftwareGrid(apps: vm.managedApps, onSelect: { selectedManagedApp = $0 })
@@ -1366,139 +1367,6 @@ private struct PendingUpdatesGrid: View {
     }
 }
 
-private struct PendingUpdateDetailView: View {
-    let patch: AvailableSoftwareViewModel.StagedPatch
-    let onBack: () -> Void
-    @EnvironmentObject var vm: AvailableSoftwareViewModel
-    @State private var metadata: LabelMetadata?
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button(action: onBack) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left.circle").imageScale(.large)
-                        Text("Pending Updates")
-                    }.font(.body)
-                        .padding(.top, 1)
-                }
-                .buttonStyle(.borderless).foregroundStyle(.tint)
-                Spacer()
-            }
-            .padding(.horizontal, 16).padding(.vertical, 10)
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    HStack(alignment: .top, spacing: 16) {
-                        CachedAsyncImage(url: patch.iconURL) { img in
-                            img.resizable().scaledToFit()
-                                .clipShape(RoundedRectangle(cornerRadius: 14))
-                        } placeholder: {
-                            Image(nsImage: genericAppIcon()).resizable().scaledToFit()
-                                .clipShape(RoundedRectangle(cornerRadius: 14))
-                        }
-                        .frame(width: 80, height: 80)
-
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(patch.displayName).font(.title).fontWeight(.bold)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let publisher = metadata?.publisher, !publisher.isEmpty {
-                                Label(publisher, systemImage: "building.columns")
-                                    .font(.caption).fontWeight(.bold).foregroundStyle(.secondary)
-                            }
-                            if let date = patch.stagedDate {
-                                Label("Staged \(date, format: .relative(presentation: .named))", systemImage: "clock")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            statusText
-                        }
-                        Spacer(minLength: 12)
-                        installControl
-                    }
-                    .padding(.bottom, 8)
-
-                    UpdateVersionSection(installedVersion: patch.installedVersion,
-                                         availableVersion: patch.newVersion)
-
-                    MetadataInfoSections(metadata: metadata)
-                }
-                .padding(20)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .task(id: patch.id) { metadata = loadLabelMetadata(for: patch.id) }
-    }
-
-    private var isInstalling: Bool { vm.installingLabel == patch.id }
-    private var isQueued: Bool     { vm.isQueued(patch.id) }
-    /// The update was applied (here or by a scheduled run) while this page was open.
-    private var isApplied: Bool    { !vm.stagedPatches.contains { $0.id == patch.id } }
-
-    @ViewBuilder
-    private var statusText: some View {
-        if isInstalling {
-            Label(vm.activeStatus ?? String(localized: "Installing…"), systemImage: "arrow.down.circle")
-                .font(.caption).foregroundStyle(.secondary)
-        } else if isQueued {
-            Label("Queued — waiting for another operation to complete…", systemImage: "clock")
-                .font(.caption).foregroundStyle(.secondary)
-        } else if isApplied {
-            Label {
-                Text("Version \(patch.newVersion) installed")
-            } icon: {
-                Image(systemName: "checkmark.circle.fill")
-            }
-            .font(.caption).foregroundStyle(.green)
-        } else {
-            Label("Ready to install", systemImage: "arrow.down.circle.fill")
-                .font(.caption).foregroundStyle(.orange)
-        }
-    }
-
-    /// Installs just this update, like PatcherMenu's per-row button. When an admin has
-    /// turned that button off (ShowMenuInstallItemAction), the page keeps the old
-    /// apply-everything button instead.
-    @ViewBuilder
-    private var installControl: some View {
-        if !vm.preferences.showMenuInstallItemAction {
-            Button("Apply All Updates") { vm.triggerApply() }
-                .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(vm.activeLabel != nil)
-        } else if isInstalling {
-            HStack(spacing: 6) {
-                if let fraction = vm.activeFraction {
-                    ProgressView(value: min(max(fraction, 0), 1))
-                        .progressViewStyle(.circular)
-                        .scaleEffect(0.8)
-                } else {
-                    ProgressView().scaleEffect(0.8)
-                }
-                Text(vm.activeStatus ?? String(localized: "Installing…")).font(.callout).foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-        } else if isQueued {
-            Label("Queued…", systemImage: "clock")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        } else {
-            Button {
-                vm.updateLabelNow(patch.id)
-            } label: {
-                if isApplied {
-                    Text("Installed")
-                } else {
-                    Text("Install Update", comment: "Button on a pending update's details page in Available Software that installs just that update now.")
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(isApplied)
-            .keyboardShortcut(.init("i", modifiers: [.command]))
-        }
-    }
-}
-
 // MARK: - Software Details
 
 private struct ManagedSoftwareGrid: View {
@@ -1759,30 +1627,67 @@ private struct UpdateVersionSection: View {
     }
 }
 
-private struct ManagedAppDetailView: View {
-    let app: AvailableSoftwareViewModel.ManagedApp
+/// The details page for an installed app, shared by Software Details, Pending Updates and
+/// Pending Downloads so all three show the same things. What appears follows the app's
+/// state, looked up live by label, not the pane it was opened from: a staged update adds
+/// the staged date, a pending update adds the Update section and Install Update.
+private struct SoftwareDetailView: View {
+    let label: String
     var backLabel: LocalizedStringKey = "Software Details"
-    /// Pending Downloads: offer an Install Update button that downloads and installs this
-    /// one update now, like PatcherMenu's per-row button (ShowMenuInstallItemAction).
-    var showsInstallUpdate = false
+    /// Snapshots from the pane that opened the page, used only when the live lists no
+    /// longer have the app (e.g. a staged update applied while the page is open).
+    var staged: AvailableSoftwareViewModel.StagedPatch? = nil
+    var managed: AvailableSoftwareViewModel.ManagedApp? = nil
     let onBack: () -> Void
     @EnvironmentObject var vm: AvailableSoftwareViewModel
     @State private var metadata: LabelMetadata?
+    /// The version that was pending when the page opened, so the page can report the
+    /// update as installed after it is applied (here or by a scheduled run).
+    @State private var pendingVersionAtOpen: String?
 
-    /// The app's status as of the latest scan, so the page follows an update made while
-    /// it is open.
-    private var currentApp: AvailableSoftwareViewModel.ManagedApp {
-        vm.managedApps.first { $0.id == app.id } ?? app
+    private var stagedPatch: AvailableSoftwareViewModel.StagedPatch? {
+        vm.stagedPatches.first { $0.id == label }
     }
-    private var updateStatus: String { currentApp.updateStatus }
-    private var offersInstallUpdate: Bool {
-        showsInstallUpdate && vm.preferences.showMenuInstallItemAction
+    private var managedApp: AvailableSoftwareViewModel.ManagedApp? {
+        vm.managedApps.first { $0.id == label } ?? managed
     }
-    private var isInstalling: Bool { vm.installingLabel == app.id }
-    private var isQueued: Bool     { vm.isQueued(app.id) }
+
+    private var displayName: String {
+        managedApp?.displayName ?? stagedPatch?.displayName ?? staged?.displayName ?? label
+    }
+    private var iconURL: URL? {
+        managedApp?.iconURL ?? stagedPatch?.iconURL ?? staged?.iconURL
+    }
+    private var updateStatus: String { managedApp?.updateStatus ?? "unknown" }
+
+    /// Staged, or waiting to download and not skipped by the stage phase.
+    private var hasPendingUpdate: Bool {
+        if stagedPatch != nil { return true }
+        guard let app = managedApp else { return false }
+        return app.updateStatus == "updateRequired" && !app.isStageSkipped
+    }
+    private var availableVersion: String? {
+        stagedPatch?.newVersion ?? managedApp?.availableVersion
+    }
+    private var installedVersion: String? {
+        managedApp?.installedVersion ?? stagedPatch?.installedVersion
+    }
+    /// Pending when the page opened and no longer pending now.
+    private var wasApplied: Bool { pendingVersionAtOpen != nil && !hasPendingUpdate }
+
+    private var isInstalling: Bool { vm.installingLabel == label }
+    private var isQueued: Bool     { vm.isQueued(label) }
+    private var offersInstallItem: Bool { vm.preferences.showMenuInstallItemAction }
+    /// Install Update (or, for a staged update with the per-item button turned off,
+    /// Apply All Updates) is shown while an update is pending, and stays as a disabled
+    /// "Installed" after it's applied until the user leaves the page.
+    private var showsInstallControl: Bool {
+        if !offersInstallItem { return stagedPatch != nil }
+        return hasPendingUpdate || wasApplied || isInstalling || isQueued
+    }
 
     private var appHistory: [AvailableSoftwareViewModel.HistoryEntry] {
-        vm.updateHistory.filter { $0.label == app.id }
+        vm.updateHistory.filter { $0.label == label }
     }
 
     var body: some View {
@@ -1793,6 +1698,7 @@ private struct ManagedAppDetailView: View {
                         Image(systemName: "chevron.left.circle").imageScale(.large)
                         Text(backLabel)
                     }.font(.body)
+                        .padding(.top, 1)
                 }
                 .buttonStyle(.borderless).foregroundStyle(.tint)
                 Spacer()
@@ -1803,7 +1709,7 @@ private struct ManagedAppDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     HStack(alignment: .top, spacing: 16) {
-                        CachedAsyncImage(url: app.iconURL) { img in
+                        CachedAsyncImage(url: iconURL) { img in
                             img.resizable().scaledToFit()
                                 .clipShape(RoundedRectangle(cornerRadius: 14))
                         } placeholder: {
@@ -1813,43 +1719,40 @@ private struct ManagedAppDetailView: View {
                         .frame(width: 80, height: 80)
 
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(app.displayName).font(.title).fontWeight(.bold)
+                            Text(displayName).font(.title).fontWeight(.bold)
                                 .fixedSize(horizontal: false, vertical: true)
                             if let publisher = metadata?.publisher, !publisher.isEmpty {
                                 Label(publisher, systemImage: "building.columns")
                                     .font(.caption).fontWeight(.bold).foregroundStyle(.secondary)
                             }
-                            Label(app.id, systemImage: "tag")
+                            Label(label, systemImage: "tag")
                                 .font(.caption).foregroundStyle(.secondary)
-                            if offersInstallUpdate && isInstalling {
-                                Label(vm.activeStatus ?? String(localized: "Installing…"), systemImage: "arrow.down.circle")
+                            if let date = stagedPatch?.stagedDate {
+                                Label("Staged \(date, format: .relative(presentation: .named))", systemImage: "clock")
                                     .font(.caption).foregroundStyle(.secondary)
-                            } else if offersInstallUpdate && isQueued {
-                                Label("Queued — waiting for another operation to complete…", systemImage: "clock")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                statusLabel
                             }
+                            statusLabel
                         }
                         Spacer(minLength: 12)
-                        if offersInstallUpdate {
+                        if showsInstallControl {
                             installControl
                         }
-                        if let appPath = app.primaryAppPath {
+                        if let appPath = managedApp?.primaryAppPath {
                             openButton(appPath)
                         }
                     }
                     .padding(.bottom, 8)
 
-                    if updateStatus == "updateRequired", let available = currentApp.availableVersion {
-                        UpdateVersionSection(installedVersion: currentApp.installedVersion,
-                                             availableVersion: available)
+                    if stagedPatch != nil || updateStatus == "updateRequired",
+                       let availableVersion {
+                        UpdateVersionSection(installedVersion: installedVersion,
+                                             availableVersion: availableVersion)
                     }
 
                     MetadataInfoSections(metadata: metadata)
 
-                    if !app.installPaths.isEmpty {
-                        locationSection
+                    if let paths = managedApp?.installPaths, !paths.isEmpty {
+                        locationSection(paths)
                     }
 
                     if !appHistory.isEmpty {
@@ -1860,35 +1763,61 @@ private struct ManagedAppDetailView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .task(id: app.id) { metadata = loadLabelMetadata(for: app.id) }
+        .task(id: label) {
+            metadata = loadLabelMetadata(for: label)
+            pendingVersionAtOpen = hasPendingUpdate ? availableVersion : nil
+        }
     }
 
     @ViewBuilder
     private var statusLabel: some View {
-        switch updateStatus {
-        case "upToDate":
-            Label("Up to Date", systemImage: "checkmark.circle.fill")
-                .font(.caption).foregroundStyle(.green)
-        case "updateRequired":
-            Label("Update Available", systemImage: "arrow.up.circle.fill")
+        if isInstalling {
+            Label(vm.activeStatus ?? String(localized: "Installing…"), systemImage: "arrow.down.circle")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if isQueued {
+            Label("Queued — waiting for another operation to complete…", systemImage: "clock")
+                .font(.caption).foregroundStyle(.secondary)
+        } else if wasApplied, let version = pendingVersionAtOpen {
+            Label {
+                Text("Version \(version) installed")
+            } icon: {
+                Image(systemName: "checkmark.circle.fill")
+            }
+            .font(.caption).foregroundStyle(.green)
+        } else if stagedPatch != nil {
+            Label("Ready to install", systemImage: "arrow.down.circle.fill")
                 .font(.caption).foregroundStyle(.orange)
-        case "userSpace":
-            Label("Out of Scope — installed in user space", systemImage: "house.circle")
-                .font(.caption).foregroundStyle(.secondary)
-        case "held":
-            Label("Held at this version by your IT team", systemImage: "pause.circle.fill")
-                .font(.caption).foregroundStyle(.indigo)
-        default:
-            Label("Status Unknown", systemImage: "questionmark.circle")
-                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            switch updateStatus {
+            case "upToDate":
+                Label("Up to Date", systemImage: "checkmark.circle.fill")
+                    .font(.caption).foregroundStyle(.green)
+            case "updateRequired":
+                Label("Update Available", systemImage: "arrow.up.circle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+            case "userSpace":
+                Label("Out of Scope — installed in user space", systemImage: "house.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+            case "held":
+                Label("Held at this version by your IT team", systemImage: "pause.circle.fill")
+                    .font(.caption).foregroundStyle(.indigo)
+            default:
+                Label("Status Unknown", systemImage: "questionmark.circle")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
-    /// Download and install this one update now. Once the update is applied, the button
-    /// stays as a disabled "Installed" until the user leaves the page.
+    /// Installs just this update, like PatcherMenu's per-row button. When an admin has
+    /// turned that button off (ShowMenuInstallItemAction), a staged update keeps the
+    /// apply-everything button instead.
     @ViewBuilder
     private var installControl: some View {
-        if isInstalling {
+        if !offersInstallItem {
+            Button("Apply All Updates") { vm.triggerApply() }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(vm.activeLabel != nil)
+        } else if isInstalling {
             HStack(spacing: 6) {
                 if let fraction = vm.activeFraction {
                     ProgressView(value: min(max(fraction, 0), 1))
@@ -1905,9 +1834,9 @@ private struct ManagedAppDetailView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
         } else {
-            let applied = updateStatus != "updateRequired"
+            let applied = !hasPendingUpdate
             Button {
-                vm.updateLabelNow(app.id)
+                vm.updateLabelNow(label)
             } label: {
                 if applied {
                     Text("Installed")
@@ -1934,18 +1863,18 @@ private struct ManagedAppDetailView: View {
         .controlSize(.large)
         .disabled(!pathIsAvailable(appPath))
         .help(pathIsAvailable(appPath) ? Text(verbatim: "") : Text("Volume not mounted"))
-        if offersInstallUpdate {
+        if showsInstallControl {
             button.buttonStyle(.bordered)
         } else {
             button.buttonStyle(.borderedProminent)
         }
     }
 
-    private var locationSection: some View {
+    private func locationSection(_ paths: [String]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Location").font(.headline)
             Divider()
-            ForEach(app.installPaths, id: \.self) { path in
+            ForEach(paths, id: \.self) { path in
                 let available = pathIsAvailable(path)
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: path.hasSuffix(".app") ? "app.badge" : "folder")
