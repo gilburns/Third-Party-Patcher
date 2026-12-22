@@ -90,6 +90,7 @@ final class AvailableSoftwareViewModel: ObservableObject {
     struct StagedPatch: Identifiable {
         let id: String          // Installomator label
         let displayName: String
+        let installedVersion: String?   // from the discovered plist; nil when unknown
         let newVersion: String
         let stagedDate: Date?
         let iconURL: URL?
@@ -106,6 +107,8 @@ final class AvailableSoftwareViewModel: ObservableObject {
         let keywords: [String]
         let category: String?
         let isStageSkipped: Bool    // true if stage will skip it (version-mismatch throttle, stageBrokenLabels, applyBrokenVersions)
+        let installedVersion: String?   // from the discovered plist; nil when unknown
+        let availableVersion: String?   // appNewVersion; nil when unknown
         
         var primaryAppPath: String? {
             // Prefer a non-user-space .app; fall back to any .app
@@ -488,9 +491,14 @@ final class AvailableSoftwareViewModel: ObservableObject {
     
     private func buildStagedPatches() -> [StagedPatch] {
         let result = StagedCache.entries().map { entry in
-            StagedPatch(
+            let discoveredURL = AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(entry.label).plist")
+            let discovered = (try? Data(contentsOf: discoveredURL))
+                .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+            let installed = discovered?["installedVersion"] as? String
+            return StagedPatch(
                 id: entry.label,
                 displayName: resolveDisplayName(for: entry.label),
+                installedVersion: installed?.isEmpty == false ? installed : nil,
                 newVersion: entry.appNewVersion,
                 stagedDate: entry.stagedDate,
                 iconURL: resolveIconURL(for: entry.label)
@@ -587,7 +595,9 @@ final class AvailableSoftwareViewModel: ObservableObject {
                 appDescription: meta.description,
                 keywords:       meta.keywords,
                 category:       meta.category,
-                isStageSkipped: isStageSkipped
+                isStageSkipped: isStageSkipped,
+                installedVersion: (dict["installedVersion"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                availableVersion: (dict["appNewVersion"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             ))
         }
         

@@ -1,6 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ → %@" : {
+      "comment" : "Pending update or download tile. First %@ = installed version, second = the version it updates to."
+    },
     "%lld apps" : {
       "comment" : "About panel value: a number of apps. Singular form is in the catalog.",
       "localizations" : {
@@ -82,7 +85,7 @@
       }
     },
     "→ %@" : {
-      "comment" : "Pending update tile. %@ = the version it updates to."
+      "comment" : "Pending update or download tile, when the installed version is unknown. %@ = the version it updates to."
     },
     "A–Z" : {
       "comment" : "Sort order: alphabetical."
@@ -241,6 +244,9 @@
     },
     "Installed" : {
       "comment" : "Button title / sidebar row: the app is already installed."
+    },
+    "Installed Version" : {
+      "comment" : "Label above the installed version on a pending update's or pending download's detail page."
     },
     "Installing updates" : {
       "comment" : "Activity pane: downloaded updates are being installed."
@@ -484,7 +490,7 @@
 
     },
     "Update" : {
-      "comment" : "Section heading on a pending update's detail page."
+      "comment" : "Section heading on a pending update's or pending download's detail page."
     },
     "Update Available" : {
 
