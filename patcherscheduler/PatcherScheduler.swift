@@ -201,7 +201,7 @@ struct PatcherScheduler {
         }
 
         // ── Light Scan ────────────────────────────────────────────────────────
-        // Short interval (default 4 h). Checks scanned-folder plists for apps that
+        // Default 24 h. Checks scanned-folder plists for apps that
         // have since been installed by other means (MDM, user install, etc.).
         // No label scripts run; network only needed when a new install is found.
         // Skipped when a full scan ran this cycle (full scan already covered everything).
@@ -226,7 +226,7 @@ struct PatcherScheduler {
         }
 
         // ── Check ─────────────────────────────────────────────────────────────
-        // Short interval (default 24 h). Checks versions for already-discovered apps.
+        // Short interval (default 4 h). Checks versions for already-discovered apps.
         // Skipped when scan ran this cycle — scan already performed the same work.
         if checkDue && networkOK {
             writeActivePhase("check")
@@ -239,7 +239,7 @@ struct PatcherScheduler {
         }
 
         // ── Stage ─────────────────────────────────────────────────────────────
-        // Same interval as check (default 24 h). Downloads pending updates.
+        // Same interval as check (default 4 h). Downloads pending updates.
         // Also runs early (stageCatchUpNeeded) when apply is due next cycle and
         // items are still unstaged, so apply doesn't run a partial pass.
         // Check display assertions — a download can saturate bandwidth during a
