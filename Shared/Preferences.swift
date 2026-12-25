@@ -519,16 +519,16 @@ struct Preferences {
     }
 
     /// Hours between check runs. Check is fast (~60–90s) and reads installed versions
-    /// for already-discovered apps.
-    /// Defaults to 12.
+    /// for already-discovered apps. Also the interval for the self-update check.
+    /// Defaults to 4, so new releases are found and downloaded in small batches.
     var checkIntervalHours: Int {
-        prefs["CheckIntervalHours"] as? Int ?? 12
+        prefs["CheckIntervalHours"] as? Int ?? 4
     }
 
     /// Hours between stage runs. Stage downloads pending updates.
-    /// Defaults to 12.
+    /// Defaults to 4, matching check: stage downloads what the check just found.
     var stageIntervalHours: Int {
-        prefs["StageIntervalHours"] as? Int ?? 12
+        prefs["StageIntervalHours"] as? Int ?? 4
     }
 
     /// Minimum hours between apply runs when using deadline-based patching.

@@ -1049,7 +1049,7 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<key>pfm_app_min</key>
 			<string>1.0.0</string>
 			<key>pfm_default</key>
-			<integer>12</integer>
+			<integer>4</integer>
 			<key>pfm_description</key>
 			<string>Hours between check runs. A check reads installed versions for already-discovered apps to detect whether an update is needed.</string>
 			<key>pfm_documentation_url</key>
@@ -1061,13 +1061,13 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<key>pfm_type</key>
 			<string>integer</string>
 			<key>pfm_value_placeholder</key>
-			<string>12</string>
+			<string>4</string>
 		</dict>
 		<dict>
 			<key>pfm_app_min</key>
 			<string>1.0.0</string>
 			<key>pfm_default</key>
-			<integer>12</integer>
+			<integer>4</integer>
 			<key>pfm_description</key>
 			<string>Hours between stage runs. The stage phase downloads pending updates.</string>
 			<key>pfm_documentation_url</key>
@@ -1079,7 +1079,7 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<key>pfm_type</key>
 			<string>integer</string>
 			<key>pfm_value_placeholder</key>
-			<string>12</string>
+			<string>4</string>
 		</dict>
 		<dict>
 			<key>pfm_app_min</key>
