@@ -367,148 +367,143 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
         Logger.log("⚠️ Auto-skipping \(brokenAutoSkip.count) label(s) broken in version \(currentInstallomatorVersion): \(brokenAutoSkip.sorted().joined(separator: ", "))")
     }
 
-    do {
-        guard !shFiles.isEmpty else {
-            Logger.log("❌ No label files found — nothing to scan. Add managed labels or enable Installomator labels.")
-            return false
-        }
-
-        let scriptPath = ZshScriptRunner.writeScriptToFile(AppConstants.processLabelZsh)!.path
-
-        var scannedCount = 0
-        var ignoredCount = 0
-        var brokenSkippedCount = 0
-        var newlyBrokenLabels: [String] = []
-        var trackerResolvedLabels: [String] = []
-        var brokenRetriedLabels: Set<String> = []
-        var recoveredLabels: Set<String> = []
-        var gitHubDeferredLabels: Set<String> = []
-        var gitHubFallbackLabels: [String] = []
-
-        if let reset = GitHubRateLimit.resetDate() {
-            let time = DateFormatter.localizedString(from: reset, dateStyle: .none, timeStyle: .short)
-            Logger.log("⏳ GitHub API rate limit in effect until \(time) — api.github.com calls will be skipped; affected labels are deferred.")
-        }
-
-        // Iterate through each script file
-        for fileURL in shFiles {
-            let label = fileURL.deletingPathExtension().lastPathComponent
-
-            if !ignoredPatterns.isEmpty && labelIsIgnored(label, patterns: ignoredPatterns) {
-                if requiredLabels.contains(label) {
-                    Logger.log("⭐ \(label) is required — overriding ignored pattern")
-                } else {
-                    Logger.log("⏭️ Ignoring label: \(label)")
-                    ignoredCount += 1
-                    removeDiscoveredPlistIfPresent(label: label)
-                    removeStagedInstallFileIfPresent(label: label)
-                    continue
-                }
-            }
-
-            if brokenAutoSkip.contains(label) {
-                if requiredLabels.contains(label) {
-                    Logger.log("⭐ \(label) is required — overriding broken-skip")
-                } else if LabelTracker.shouldRetryBrokenLabel(label) {
-                    Logger.log("--------------------------------------------------")
-                    Logger.log("🔁 \(label) is on the broken list, but Installomator-Tracker resolves it — retrying")
-                    brokenRetriedLabels.insert(label)
-                } else {
-                    Logger.log("--------------------------------------------------")
-                    Logger.log("⚠️ Skipping previously broken label: \(label)")
-                    brokenSkippedCount += 1
-                    removeDiscoveredPlistIfPresent(label: label)
-                    removeStagedInstallFileIfPresent(label: label)
-                    continue
-                }
-            }
-
-            scannedCount += 1
-            progressHandler?(scannedCount, shFiles.count, label)
-            Logger.log("--------------------------------------------------")
-            Logger.log("📜 Processing script: \(fileURL.lastPathComponent)")
-
-            // Re-write process_label.sh if it was removed while the scan was in progress.
-            if !FileManager.default.fileExists(atPath: scriptPath) {
-                Logger.log("⚠️ process_label.sh disappeared — re-writing.")
-                guard ZshScriptRunner.writeScriptToFile(AppConstants.processLabelZsh) != nil else {
-                    Logger.log("❌ Failed to re-write process_label.sh — aborting scan.")
-                    break
-                }
-            }
-
-            // Run the script (falling back to Installomator-Tracker values if it fails).
-            // A result the GitHub API rate limit left incomplete is retried later instead
-            // of being marked broken or written over the last good result.
-            let resolution = runLabel(label: label, labelFileURL: fileURL, scriptPath: scriptPath, useTracker: true)
-            if resolution.deferredByGitHubRateLimit {
-                logGitHubDeferral(label)
-                gitHubDeferredLabels.insert(label)
-                continue
-            }
-            // Hit the limit but still came back complete — the github.com release-page
-            // fallback (or a non-API source) did the work.
-            if resolution.gitHubThrottled { gitHubFallbackLabels.append(label) }
-            guard let jsonDict = resolution.output else {
-                if !brokenRetriedLabels.contains(label) { newlyBrokenLabels.append(label) }
-                continue
-            }
-            if jsonDict["resolvedVia"] as? String == "tracker" { trackerResolvedLabels.append(label) }
-            if brokenRetriedLabels.contains(label) { recoveredLabels.insert(label) }
-
-            // Now we have jsonDict containing parsed output from the script
-            processScriptData(jsonDict)
-        }
-
-        // Build the persistent broken label list:
-        // - Same Installomator version: carry forward skipped labels and merge any newly broken ones,
-        //   minus broken labels that were retried and resolved this time
-        // - New Installomator version: start fresh with only what broke this scan
-        let updatedBrokenLabels: [String]
-        if previousBrokenState.installomatorVersion == currentInstallomatorVersion {
-            updatedBrokenLabels = Array(Set(previousBrokenState.labels).union(newlyBrokenLabels)
-                .subtracting(recoveredLabels)).sorted()
-        } else {
-            updatedBrokenLabels = newlyBrokenLabels.sorted()
-        }
-
-        let scanEnd = Date()
-        let duration = scanEnd.timeIntervalSince(scanStart)
-        Logger.log("✅ Scan complete — \(scannedCount) scanned, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
-        if !newlyBrokenLabels.isEmpty {
-            Logger.log("⚠️ Newly broken labels: \(newlyBrokenLabels.joined(separator: ", "))")
-        }
-        if !trackerResolvedLabels.isEmpty {
-            Logger.log("🛰️ Resolved via Installomator-Tracker: \(trackerResolvedLabels.joined(separator: ", "))")
-        }
-        if !gitHubFallbackLabels.isEmpty {
-            Logger.log("⏳ Resolved despite the GitHub API rate limit: \(gitHubFallbackLabels.joined(separator: ", "))")
-        }
-        if !recoveredLabels.isEmpty {
-            Logger.log("🔁 Recovered from the broken list: \(recoveredLabels.sorted().joined(separator: ", "))")
-        }
-        if !updatedBrokenLabels.isEmpty {
-            Logger.log("📋 Cumulative broken labels (\(updatedBrokenLabels.count)): \(updatedBrokenLabels.joined(separator: ", "))")
-        }
-
-        updateConfigJSON([
-            "lastScanFullStart": iso.string(from: scanStart),
-            "lastScanFullEnd": iso.string(from: scanEnd),
-            "lastScanFullDurationSeconds": duration,
-            "lastScanFullInstallomatorVersion": currentInstallomatorVersion,
-            "lastScanFullLabelCount": scannedCount,
-            "lastScanFullIgnoredCount": ignoredCount,
-            "lastScanFullBrokenSkippedCount": brokenSkippedCount,
-            "lastScanFullTrackerResolvedLabels": trackerResolvedLabels.sorted(),
-            "lastScanFullBrokenRecoveredLabels": recoveredLabels.sorted(),
-            "lastScanBrokenLabels": updatedBrokenLabels
-        ])
-        // The scan attempted every label, so its deferrals replace any earlier list.
-        saveGitHubDeferral(deferred: gitHubDeferredLabels, attempted: [], replace: true)
-
-    } catch {
-        Logger.log("Error accessing folder: \(error)")
+    guard !shFiles.isEmpty else {
+        Logger.log("❌ No label files found — nothing to scan. Add managed labels or enable Installomator labels.")
+        return false
     }
+
+    let scriptPath = ZshScriptRunner.writeScriptToFile(AppConstants.processLabelZsh)!.path
+
+    var scannedCount = 0
+    var ignoredCount = 0
+    var brokenSkippedCount = 0
+    var newlyBrokenLabels: [String] = []
+    var trackerResolvedLabels: [String] = []
+    var brokenRetriedLabels: Set<String> = []
+    var recoveredLabels: Set<String> = []
+    var gitHubDeferredLabels: Set<String> = []
+    var gitHubFallbackLabels: [String] = []
+
+    if let reset = GitHubRateLimit.resetDate() {
+        let time = DateFormatter.localizedString(from: reset, dateStyle: .none, timeStyle: .short)
+        Logger.log("⏳ GitHub API rate limit in effect until \(time) — api.github.com calls will be skipped; affected labels are deferred.")
+    }
+
+    // Iterate through each script file
+    for fileURL in shFiles {
+        let label = fileURL.deletingPathExtension().lastPathComponent
+
+        if !ignoredPatterns.isEmpty && labelIsIgnored(label, patterns: ignoredPatterns) {
+            if requiredLabels.contains(label) {
+                Logger.log("⭐ \(label) is required — overriding ignored pattern")
+            } else {
+                Logger.log("⏭️ Ignoring label: \(label)")
+                ignoredCount += 1
+                removeDiscoveredPlistIfPresent(label: label)
+                removeStagedInstallFileIfPresent(label: label)
+                continue
+            }
+        }
+
+        if brokenAutoSkip.contains(label) {
+            if requiredLabels.contains(label) {
+                Logger.log("⭐ \(label) is required — overriding broken-skip")
+            } else if LabelTracker.shouldRetryBrokenLabel(label) {
+                Logger.log("--------------------------------------------------")
+                Logger.log("🔁 \(label) is on the broken list, but Installomator-Tracker resolves it — retrying")
+                brokenRetriedLabels.insert(label)
+            } else {
+                Logger.log("--------------------------------------------------")
+                Logger.log("⚠️ Skipping previously broken label: \(label)")
+                brokenSkippedCount += 1
+                removeDiscoveredPlistIfPresent(label: label)
+                removeStagedInstallFileIfPresent(label: label)
+                continue
+            }
+        }
+
+        scannedCount += 1
+        progressHandler?(scannedCount, shFiles.count, label)
+        Logger.log("--------------------------------------------------")
+        Logger.log("📜 Processing script: \(fileURL.lastPathComponent)")
+
+        // Re-write process_label.sh if it was removed while the scan was in progress.
+        if !FileManager.default.fileExists(atPath: scriptPath) {
+            Logger.log("⚠️ process_label.sh disappeared — re-writing.")
+            guard ZshScriptRunner.writeScriptToFile(AppConstants.processLabelZsh) != nil else {
+                Logger.log("❌ Failed to re-write process_label.sh — aborting scan.")
+                break
+            }
+        }
+
+        // Run the script (falling back to Installomator-Tracker values if it fails).
+        // A result the GitHub API rate limit left incomplete is retried later instead
+        // of being marked broken or written over the last good result.
+        let resolution = runLabel(label: label, labelFileURL: fileURL, scriptPath: scriptPath, useTracker: true)
+        if resolution.deferredByGitHubRateLimit {
+            logGitHubDeferral(label)
+            gitHubDeferredLabels.insert(label)
+            continue
+        }
+        // Hit the limit but still came back complete — the github.com release-page
+        // fallback (or a non-API source) did the work.
+        if resolution.gitHubThrottled { gitHubFallbackLabels.append(label) }
+        guard let jsonDict = resolution.output else {
+            if !brokenRetriedLabels.contains(label) { newlyBrokenLabels.append(label) }
+            continue
+        }
+        if jsonDict["resolvedVia"] as? String == "tracker" { trackerResolvedLabels.append(label) }
+        if brokenRetriedLabels.contains(label) { recoveredLabels.insert(label) }
+
+        // Now we have jsonDict containing parsed output from the script
+        processScriptData(jsonDict)
+    }
+
+    // Build the persistent broken label list:
+    // - Same Installomator version: carry forward skipped labels and merge any newly broken ones,
+    //   minus broken labels that were retried and resolved this time
+    // - New Installomator version: start fresh with only what broke this scan
+    let updatedBrokenLabels: [String]
+    if previousBrokenState.installomatorVersion == currentInstallomatorVersion {
+        updatedBrokenLabels = Array(Set(previousBrokenState.labels).union(newlyBrokenLabels)
+            .subtracting(recoveredLabels)).sorted()
+    } else {
+        updatedBrokenLabels = newlyBrokenLabels.sorted()
+    }
+
+    let scanEnd = Date()
+    let duration = scanEnd.timeIntervalSince(scanStart)
+    Logger.log("✅ Scan complete — \(scannedCount) scanned, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
+    if !newlyBrokenLabels.isEmpty {
+        Logger.log("⚠️ Newly broken labels: \(newlyBrokenLabels.joined(separator: ", "))")
+    }
+    if !trackerResolvedLabels.isEmpty {
+        Logger.log("🛰️ Resolved via Installomator-Tracker: \(trackerResolvedLabels.joined(separator: ", "))")
+    }
+    if !gitHubFallbackLabels.isEmpty {
+        Logger.log("⏳ Resolved despite the GitHub API rate limit: \(gitHubFallbackLabels.joined(separator: ", "))")
+    }
+    if !recoveredLabels.isEmpty {
+        Logger.log("🔁 Recovered from the broken list: \(recoveredLabels.sorted().joined(separator: ", "))")
+    }
+    if !updatedBrokenLabels.isEmpty {
+        Logger.log("📋 Cumulative broken labels (\(updatedBrokenLabels.count)): \(updatedBrokenLabels.joined(separator: ", "))")
+    }
+
+    updateConfigJSON([
+        "lastScanFullStart": iso.string(from: scanStart),
+        "lastScanFullEnd": iso.string(from: scanEnd),
+        "lastScanFullDurationSeconds": duration,
+        "lastScanFullInstallomatorVersion": currentInstallomatorVersion,
+        "lastScanFullLabelCount": scannedCount,
+        "lastScanFullIgnoredCount": ignoredCount,
+        "lastScanFullBrokenSkippedCount": brokenSkippedCount,
+        "lastScanFullTrackerResolvedLabels": trackerResolvedLabels.sorted(),
+        "lastScanFullBrokenRecoveredLabels": recoveredLabels.sorted(),
+        "lastScanBrokenLabels": updatedBrokenLabels
+    ])
+    // The scan attempted every label, so its deferrals replace any earlier list.
+    saveGitHubDeferral(deferred: gitHubDeferredLabels, attempted: [], replace: true)
     return true
 }
 
