@@ -975,6 +975,23 @@ struct AvailableSoftwareButtonTests {
     }
 }
 
+// MARK: - Company name visibility
+
+struct CompanyNameTests {
+
+    @Test func emptyWhenNoPreferencesExist() {
+        #expect(Preferences(testPrefs: [:], usingBuiltInDefaults: true).companyName == "")
+    }
+
+    @Test func placeholderOncePreferencesExist() {
+        #expect(Preferences(testPrefs: ["LogVerbose": true]).companyName == "Patcher Corp.")
+    }
+
+    @Test func explicitNameWins() {
+        #expect(Preferences(testPrefs: ["CompanyName": "Acme"]).companyName == "Acme")
+    }
+}
+
 // MARK: - Help button visibility
 
 struct HelpButtonVisibilityTests {

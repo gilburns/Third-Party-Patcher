@@ -1013,9 +1013,10 @@ struct Preferences {
     }
 
     /// Company or organization name shown in the Available Software app sidebar.
-    /// Defaults to "Patcher Corp.".
+    /// Defaults to "Patcher Corp.", except when no preferences file exists at all: the
+    /// placeholder would be the only name shown, so it is empty and the sidebar hides it.
     var companyName: String {
-        pref("CompanyName", default: "Patcher Corp.")
+        pref("CompanyName", default: usingBuiltInDefaults ? "" : "Patcher Corp.")
     }
 
     /// When true, apps installed via self-service installs are automatically added
