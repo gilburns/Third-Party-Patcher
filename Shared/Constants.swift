@@ -202,6 +202,12 @@ nonisolated struct AppConstants {
             .appendingPathComponent("scan_label_manifest.json")
     }()
 
+    /// LabelValidation results: per label, the SHA-256 of the file checked and its problem.
+    static let labelValidationFileURL: URL = {
+        patcherConfigFolderURL
+            .appendingPathComponent("label_validation.json")
+    }()
+
     /// Cached copy of Installomator-Tracker's label_status.json, refreshed by patcher.
     static let labelTrackerCacheFileURL: URL = {
         patcherConfigFolderURL
@@ -466,8 +472,11 @@ versionKey="CFBundleShortVersionString"
 # Read contents of the label into variable
 labelFile=$(/bin/cat "${fullPathToLabel}")
 
-# Load all values in label into respective variables
-eval 'case "$label" in '"$labelFile"'; esac' >/dev/null 2>&1
+# Load all values in label into respective variables. $(cat) drops the file's
+# trailing newline, so "; esac" goes on its own line: a last line that is a comment
+# would otherwise swallow it. (LabelValidation.evalText builds the same text.)
+eval 'case "$label" in '"$labelFile"'
+; esac' >/dev/null 2>&1
 
 # If appCustomVersion is a function, call it to resolve the installed version.
 # A non-empty result means the item is installed; blank or failed means not installed.

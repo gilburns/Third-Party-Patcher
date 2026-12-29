@@ -127,9 +127,10 @@ final class CatalogViewModel: ObservableObject {
             guard let data = try? Data(contentsOf: AppConstants.patcherConfigFileURL),
                   let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             else { return [] }
-            let scan  = config["lastScanBrokenLabels"] as? [String] ?? []
-            let stage = config["stageBrokenLabels"]    as? [String] ?? []
-            return Set(scan + stage)
+            let scan    = config["lastScanBrokenLabels"] as? [String] ?? []
+            let stage   = config["stageBrokenLabels"]    as? [String] ?? []
+            let invalid = (config["invalidLabels"] as? [String: String] ?? [:]).keys
+            return Set(scan + stage + invalid)
         }()
 
         // With no managed or local preferences at all, offer every label that is likely to

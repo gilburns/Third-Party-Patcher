@@ -92,6 +92,7 @@
 				InstallomatorLabels.swift,
 				LabelManifest.swift,
 				LabelTracker.swift,
+				LabelValidation.swift,
 				LiveProgress.swift,
 				MetadataSyncer.swift,
 				NativeBlockingPrompt.swift,
