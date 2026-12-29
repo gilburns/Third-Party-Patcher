@@ -1366,6 +1366,9 @@ func processScriptData(_ jsonDict: [String: Any], forceInstall: Bool = false, by
        let versionKey = jsonDict["versionKey"] as? String
     {
         let appNewVersion = sanitizedVersion(appNewVersionRaw)
+        if appNewVersion.isEmpty && !appNewVersionRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Logger.log("⚠️ Ignoring appNewVersion for \(label) — not a valid version: \(appNewVersionRaw.prefix(80))")
+        }
 
         Logger.verbose("label: \(label)")
         Logger.verbose("name: \(name)")
@@ -2773,11 +2776,14 @@ func isBogusInstalledVersion(_ raw: String) -> Bool {
     return errorPhrases.contains { lower.contains($0) }
 }
 
-private func sanitizedVersion(_ raw: String) -> String {
+/// Returns the label's `appNewVersion`, or "" when it looks like scraped junk
+/// (HTML, error text) rather than a version. Spaces, parentheses and commas are
+/// allowed for versions like "6.0.3 GM (b6887, 1d60b527)" (iLok).
+func sanitizedVersion(_ raw: String) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return "" }
     guard trimmed.count <= 40 else { return "" }
-    let allowed = CharacterSet(charactersIn: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._-+:")
+    let allowed = CharacterSet(charactersIn: "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._-+:(), ")
     guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return "" }
     return trimmed
 }
