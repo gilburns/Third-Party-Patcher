@@ -369,6 +369,8 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
 
     // The label files this scan runs against, saved at the end for the next changed-labels scan.
     let currentLabelHashes = LabelManifest.hashes(of: shFiles)
+    // Label files that can't work are skipped, not run, so they're never marked broken.
+    var invalidLabels = LabelValidation.problems(files: shFiles)
     let managedVersion = loadManagedLabelsVersion()
     var changes: (added: Set<String>, changed: Set<String>, removed: Set<String>)?
     if changedLabelsOnly {
@@ -388,8 +390,10 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
     let brokenAutoSkip: Set<String>
     if let changes {
         brokenAutoSkip = Set(previousBrokenState.labels).subtracting(changes.changed)
+            .subtracting(invalidLabels.keys)
     } else {
         brokenAutoSkip = carriedScanBrokenLabels(previousBrokenState, currentVersion: currentInstallomatorVersion)
+            .subtracting(invalidLabels.keys)
     }
     if !brokenAutoSkip.isEmpty {
         Logger.log("⚠️ Auto-skipping \(brokenAutoSkip.count) label(s) broken in version \(currentInstallomatorVersion): \(brokenAutoSkip.sorted().joined(separator: ", "))")
@@ -412,6 +416,7 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
         let deferred = Set(GitHubRateLimit.loadDeferral().labels)
         let unevaluated = Set(allLabelNames).subtracting(changes.added).subtracting(changes.changed).filter { label in
             !isIgnored(label) && !brokenAutoSkip.contains(label) && !deferred.contains(label)
+                && invalidLabels[label] == nil
                 && !fm.fileExists(atPath: AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(label).plist").path)
                 && !fm.fileExists(atPath: AppConstants.patcherScannedFolderURL.appendingPathComponent("\(label).plist").path)
         }
@@ -441,6 +446,7 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
     var scannedCount = 0
     var ignoredCount = 0
     var brokenSkippedCount = 0
+    var invalidSkippedCount = 0
     var newlyBrokenLabels: [String] = []
     var trackerResolvedLabels: [String] = []
     var brokenRetriedLabels: Set<String> = []
@@ -468,6 +474,16 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
                 removeStagedInstallFileIfPresent(label: label)
                 continue
             }
+        }
+
+        if let problem = invalidLabels[label] {
+            Logger.log("--------------------------------------------------")
+            logInvalidLabel(label, fileURL: fileURL, problem: problem)
+            invalidSkippedCount += 1
+            removeDiscoveredPlistIfPresent(label: label)
+            removeScannedPlistIfPresent(label: label)
+            removeStagedInstallFileIfPresent(label: label)
+            continue
         }
 
         if brokenAutoSkip.contains(label) {
@@ -505,6 +521,12 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
         // A result the GitHub API rate limit left incomplete is retried later instead
         // of being marked broken or written over the last good result.
         let resolution = runLabel(label: label, labelFileURL: fileURL, scriptPath: scriptPath, useTracker: true)
+        // The file changed since it was checked above and is invalid now.
+        if let problem = resolution.invalidReason {
+            invalidLabels[label] = problem
+            invalidSkippedCount += 1
+            continue
+        }
         if resolution.deferredByGitHubRateLimit {
             logGitHubDeferral(label)
             gitHubDeferredLabels.insert(label)
@@ -533,15 +555,16 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
     let updatedBrokenLabels: [String]
     if let changes {
         updatedBrokenLabels = Set(previousBrokenState.labels).subtracting(changes.removed)
-            .subtracting(resolvedLabels).union(newlyBrokenLabels).sorted()
+            .subtracting(resolvedLabels).union(newlyBrokenLabels)
+            .subtracting(invalidLabels.keys).sorted()
     } else {
         updatedBrokenLabels = Array(brokenAutoSkip.union(newlyBrokenLabels)
-            .subtracting(recoveredLabels)).sorted()
+            .subtracting(recoveredLabels).subtracting(invalidLabels.keys)).sorted()
     }
 
     let scanEnd = Date()
     let duration = scanEnd.timeIntervalSince(scanStart)
-    Logger.log("✅ \(changes == nil ? "Scan" : "Changed-labels scan") complete — \(scannedCount) scanned, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
+    Logger.log("✅ \(changes == nil ? "Scan" : "Changed-labels scan") complete — \(scannedCount) scanned, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(invalidSkippedCount) invalid, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
     if !newlyBrokenLabels.isEmpty {
         Logger.log("⚠️ Newly broken labels: \(newlyBrokenLabels.joined(separator: ", "))")
     }
@@ -556,6 +579,9 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
     }
     if !updatedBrokenLabels.isEmpty {
         Logger.log("📋 Cumulative broken labels (\(updatedBrokenLabels.count)): \(updatedBrokenLabels.joined(separator: ", "))")
+    }
+    if !invalidLabels.isEmpty {
+        Logger.log("🚫 Invalid labels (\(invalidLabels.count)): \(invalidLabels.keys.sorted().joined(separator: ", "))")
     }
 
     defer {
@@ -574,7 +600,8 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
             "lastScanChangedLabels": scannedLabels.sorted(),
             // The broken list now belongs to these labels.
             "lastScanFullInstallomatorVersion": currentInstallomatorVersion,
-            "lastScanBrokenLabels": updatedBrokenLabels
+            "lastScanBrokenLabels": updatedBrokenLabels,
+            "invalidLabels": invalidLabels
         ])
         saveGitHubDeferral(deferred: gitHubDeferredLabels, attempted: scannedLabels)
         return true
@@ -590,7 +617,8 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
         "lastScanFullBrokenSkippedCount": brokenSkippedCount,
         "lastScanFullTrackerResolvedLabels": trackerResolvedLabels.sorted(),
         "lastScanFullBrokenRecoveredLabels": recoveredLabels.sorted(),
-        "lastScanBrokenLabels": updatedBrokenLabels
+        "lastScanBrokenLabels": updatedBrokenLabels,
+        "invalidLabels": invalidLabels
     ])
     // The scan attempted every label, so its deferrals replace any earlier list.
     saveGitHubDeferral(deferred: gitHubDeferredLabels, attempted: [], replace: true)
@@ -758,6 +786,7 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
         var recoveredLabels: Set<String> = []
         var gitHubDeferredLabels: Set<String> = []
         var gitHubAttemptedLabels: Set<String> = []
+        var invalidFound: [String: String] = [:]
         var gitHubFallbackLabels: [String] = []
 
         for label in discoveredLabels {
@@ -823,6 +852,13 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
 
             gitHubAttemptedLabels.insert(label)
             let resolution = runLabel(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath, useTracker: true)
+            if let problem = resolution.invalidReason {
+                invalidFound[label] = problem
+                removeDiscoveredPlistIfPresent(label: label)
+                removeScannedPlistIfPresent(label: label)
+                removeStagedInstallFileIfPresent(label: label)
+                continue
+            }
             if resolution.deferredByGitHubRateLimit {
                 logGitHubDeferral(label)
                 gitHubDeferredLabels.insert(label)
@@ -844,12 +880,13 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
         // Carried-over broken labels plus newly broken ones, minus broken labels that
         // were retried and resolved this time
         let updatedBrokenLabels = Array(brokenAutoSkip.union(newlyBrokenLabels)
-            .subtracting(recoveredLabels)).sorted()
+            .subtracting(recoveredLabels).subtracting(invalidFound.keys)).sorted()
+        recordInvalidLabels(invalidFound)
 
         let checkEnd = Date()
         let duration = checkEnd.timeIntervalSince(checkStart)
         Logger.log("--------------------------------------------------")
-        Logger.log("✅ Update check complete — \(checkedCount) checked, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
+        Logger.log("✅ Update check complete — \(checkedCount) checked, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(invalidFound.count) invalid, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
         if !newlyBrokenLabels.isEmpty {
             Logger.log("⚠️ Newly broken labels: \(newlyBrokenLabels.joined(separator: ", "))")
         }
@@ -1112,6 +1149,9 @@ func resolveLabelOutput(label: String, labelFileURL: URL, scriptPath: String,
 struct LabelResolution {
     let output: [String: Any]?
     let gitHubThrottled: Bool
+    /// Set when the label file failed LabelValidation, so it wasn't run. Such a label is
+    /// skipped, not broken.
+    var invalidReason: String? = nil
 
     /// True when the rate limit left this result incomplete — the label failed, or came
     /// back without appNewVersion — so it should be retried later rather than marked
@@ -1128,6 +1168,10 @@ struct LabelResolution {
 /// Like resolveLabelOutput, but also reports whether the run hit the GitHub API rate limit.
 func runLabel(label: String, labelFileURL: URL, scriptPath: String,
               useTracker: Bool = false) -> LabelResolution {
+    if let problem = LabelValidation.problem(label: label, fileURL: labelFileURL) {
+        logInvalidLabel(label, fileURL: labelFileURL, problem: problem)
+        return LabelResolution(output: nil, gitHubThrottled: false, invalidReason: problem)
+    }
     if useTracker,
        let output = LabelTracker.scanOutput(label: label, labelFileURL: labelFileURL),
        validateLabelRequiredKeys(output, label: label) {
@@ -1147,6 +1191,29 @@ func runLabel(label: String, labelFileURL: URL, scriptPath: String,
     let fallback = LabelTracker.fallbackOutput(label: label, labelFileURL: labelFileURL,
                                                result: result, localOutput: parsed)
     return LabelResolution(output: fallback, gitHubThrottled: result.gitHubThrottled)
+}
+
+// MARK: - Invalid labels
+
+/// Logs that a label file failed LabelValidation and is skipped. A managed label that does
+/// is not replaced by the Installomator label of the same name.
+func logInvalidLabel(_ label: String, fileURL: URL, problem: String) {
+    if fileURL.path.hasPrefix(AppConstants.managedLabelsFolderURL.path) {
+        Logger.log("🚫 Managed label \(label).sh is invalid: \(problem). Skipping it — the Installomator label of the same name is not used in its place.")
+    } else {
+        Logger.log("🚫 Label \(label).sh is invalid: \(problem). Skipping it.")
+    }
+}
+
+/// Adds labels found invalid outside a scan to config.json's `invalidLabels`. Each scan
+/// rewrites the whole list.
+private func recordInvalidLabels(_ found: [String: String]) {
+    guard !found.isEmpty else { return }
+    let config = (try? Data(contentsOf: AppConstants.patcherConfigFileURL))
+        .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+    var invalid = config["invalidLabels"] as? [String: String] ?? [:]
+    invalid.merge(found) { $1 }
+    updateConfigJSON(["invalidLabels": invalid])
 }
 
 // MARK: - GitHub rate-limit deferral
@@ -1213,6 +1280,7 @@ func retryGitHubDeferredLabels() {
     var attempted: Set<String> = []
     var deferredAgain: Set<String> = []
     var newlyBroken: [String] = []
+    var invalidFound: [String: String] = [:]
     var resolvedCount = 0
 
     for label in deferral.labels {
@@ -1228,6 +1296,10 @@ func retryGitHubDeferredLabels() {
         Logger.log("--------------------------------------------------")
         Logger.log("📜 Retrying deferred label: \(label)")
         let resolution = runLabel(label: label, labelFileURL: labelFileURL, scriptPath: scriptPath, useTracker: true)
+        if let problem = resolution.invalidReason {
+            invalidFound[label] = problem
+            continue
+        }
         if resolution.deferredByGitHubRateLimit {
             logGitHubDeferral(label)
             deferredAgain.insert(label)
@@ -1249,6 +1321,7 @@ func retryGitHubDeferredLabels() {
         Logger.log("⚠️ Newly broken labels: \(newlyBroken.joined(separator: ", "))")
         updateConfigJSON(["lastScanBrokenLabels": updated])
     }
+    recordInvalidLabels(invalidFound)
     saveGitHubDeferral(deferred: deferredAgain, attempted: attempted)
     Logger.log("✅ Deferred-label retry complete — \(resolvedCount) resolved, \(deferredAgain.count) still deferred, \(newlyBroken.count) newly broken")
 }
@@ -3931,6 +4004,15 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
                 Logger.log("--------------------------------------------------")
                 Logger.log("🚫 Skipping \(label) — marked stage-broken (failed \(stageFailedAttempts[label] ?? failThreshold)+ times)")
                 brokenSkippedCount += 1
+                continue
+            }
+
+            // A label file that can't work isn't staged from, and doesn't count as a failure.
+            if let labelFileURL = resolveLabel(name: label),
+               let problem = LabelValidation.problem(label: label, fileURL: labelFileURL) {
+                Logger.log("--------------------------------------------------")
+                logInvalidLabel(label, fileURL: labelFileURL, problem: problem)
+                skippedCount += 1
                 continue
             }
 

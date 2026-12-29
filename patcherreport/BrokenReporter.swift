@@ -54,6 +54,18 @@ struct BrokenReporter {
                 lines.append("   \(label)\(suffix)")
             }
         }
+
+        let invalid = ctx.config["invalidLabels"] as? [String: String] ?? [:]
+        lines.append("")
+        lines.append(" Invalid Labels (\(invalid.count))  —  label files skipped, not run")
+        lines.append(String(repeating: "─", count: w))
+        if invalid.isEmpty {
+            lines.append("   (none)")
+        } else {
+            for label in invalid.keys.sorted() {
+                lines.append("   \(label)  —  \(invalid[label] ?? "")")
+            }
+        }
         lines.append(String(repeating: "═", count: w))
         return lines.joined(separator: "\n")
     }
@@ -79,10 +91,13 @@ struct BrokenReporter {
             if let a = failedAttempts[label] { d["failedAttempts"] = a }
             return d
         }
+        let invalid = ctx.config["invalidLabels"] as? [String: String] ?? [:]
+        let invalidArr: [[String: Any]] = invalid.keys.sorted().map { ["label": $0, "problem": invalid[$0] ?? ""] }
         return [
             "generatedAt": iso.string(from: ctx.now),
             "scanBroken":  ["installomatorVersion": scanVersion, "labels": scanBroken],
-            "stageBroken": ["installomatorVersion": stageVersion, "labels": stageArr]
+            "stageBroken": ["installomatorVersion": stageVersion, "labels": stageArr],
+            "invalid":     invalidArr
         ]
     }
 
@@ -93,13 +108,17 @@ struct BrokenReporter {
         let scanVersion    =  ctx.config["lastScanFullInstallomatorVersion"] as? String ?? ""
         let stageVersion   =  ctx.config["stageInstallomatorVersion"]        as? String ?? ""
 
-        var rows = [csvRow(["category", "label", "installomatorVersion", "failedAttempts"])]
+        var rows = [csvRow(["category", "label", "installomatorVersion", "failedAttempts", "problem"])]
         for label in scanBroken {
-            rows.append(csvRow(["scan", label, scanVersion, ""]))
+            rows.append(csvRow(["scan", label, scanVersion, "", ""]))
         }
         for label in stageBroken {
             let attempts = failedAttempts[label].map { "\($0)" } ?? ""
-            rows.append(csvRow(["stage", label, stageVersion, attempts]))
+            rows.append(csvRow(["stage", label, stageVersion, attempts, ""]))
+        }
+        let invalid = ctx.config["invalidLabels"] as? [String: String] ?? [:]
+        for label in invalid.keys.sorted() {
+            rows.append(csvRow(["invalid", label, "", "", invalid[label] ?? ""]))
         }
         return rows.joined(separator: "\n")
     }

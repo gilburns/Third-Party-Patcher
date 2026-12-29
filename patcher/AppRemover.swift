@@ -475,6 +475,9 @@ private func resolveRemovalIdentity(label: String, labelsVersion: String,
     if mayRun {
         state.identityAttempts[label] = RemovalState.IdentityAttempt(labelsVersion: labelsVersion, date: Date())
         if let labelFileURL = resolveLabel(name: label),
+           let problem = LabelValidation.problem(label: label, fileURL: labelFileURL) {
+            say("🚫 \(label): the label file is invalid (\(problem)) — not running it for removal")
+        } else if let labelFileURL = resolveLabel(name: label),
            let scriptPath = ZshScriptRunner.writeScriptToFile(AppConstants.processLabelZsh)?.path {
             let result = ZshScriptRunner.runScriptResult(at: scriptPath, arguments: [labelFileURL.path])
             if let output = result.output.flatMap({ $0.isEmpty ? nil : parseScriptOutput($0) }),
