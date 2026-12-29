@@ -4635,7 +4635,7 @@ private func resolveDownloadFilename(from url: URL, label: String, type: String)
         expectedExtension = "dmg"
     case "pkg":
         expectedExtension = "pkg"
-    case "zip", "pkgInZip", "appInDmgInZip":
+    case "zip", "pkgInZip", "appInDmgInZip", "pkgInDmgInZip":
         expectedExtension = "zip"
     case "tbz":
         expectedExtension = "tbz"
@@ -4756,6 +4756,14 @@ func verifyTeamID(downloadedFilePath: String, type: String, expectedTeamID: Stri
             guard let dmgPath = findItem(ext: "dmg", in: tempDir.path) else { return nil }
             return withMountedDMG(at: dmgPath) { mountPoint in
                 findItem(ext: "app", in: mountPoint).flatMap { extractTeamID(fromApp: $0) }
+            }
+        }
+
+    case "pkgInDmgInZip":
+        foundTeamID = unzipped(filePath: downloadedFilePath, to: tempDir.path) {
+            guard let dmgPath = findItem(ext: "dmg", in: tempDir.path) else { return nil }
+            return withMountedDMG(at: dmgPath) { mountPoint in
+                findItem(ext: "pkg", in: mountPoint).flatMap { extractTeamID(fromPkg: $0) }
             }
         }
 
