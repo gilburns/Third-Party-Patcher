@@ -213,6 +213,13 @@ nonisolated struct AppConstants {
         installomatorFolderURL
             .appendingPathComponent("Version.txt")
     }()
+
+    /// What the last Installomator label download recorded: source, label fingerprint,
+    /// time and the Installomator-Tracker fingerprint that prompted it.
+    static let installomatorLabelsStateFileURL: URL = {
+        installomatorFolderURL
+            .appendingPathComponent("LabelsState.plist")
+    }()
     
     static let patcherTempFolderURL = FileManager.default.temporaryDirectory
         .appendingPathComponent("patcher_\(currentPid)_\((randomGUID)[(randomGUID).startIndex..<(randomGUID).index((randomGUID).startIndex, offsetBy: 8)])")

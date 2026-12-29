@@ -181,15 +181,14 @@ func setupInstallomatorLabels() {
 
 // MARK: - Installomator Update
 func installomatorUpdate(completion: @escaping () -> Void) {
-    InstallomatorLabels.compareInstallomatorVersion { isUpToDate, statusMessage in
-        Logger.log(statusMessage)
-        if !isUpToDate {
-            Logger.log("Updating Installomator labels...")
-            InstallomatorLabels.installInstallomatorLabels { _, message in
-                Logger.log(message)
-                completion()
-            }
-        } else {
+    switch InstallomatorLabels.currentDecision() {
+    case .upToDate(let reason):
+        Logger.log("Installomator labels are up to date: \(reason)")
+        completion()
+    case .download(let reason):
+        Logger.log("Updating Installomator labels: \(reason)")
+        InstallomatorLabels.installInstallomatorLabels(trackerSHA256: LabelTracker.upstreamLabelsSHA256) { _, message in
+            Logger.log(message)
             completion()
         }
     }
