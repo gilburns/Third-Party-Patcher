@@ -61,6 +61,25 @@ struct LabelManifest: Codable, Equatable {
         return .changes(added: now.subtracting(before), changed: changed, removed: before.subtracting(now))
     }
 
+    /// The broken labels that still apply: all of them when the labels version is the one the
+    /// list was written for, otherwise those whose label file is unchanged since the scan
+    /// that saved `manifest`. None when the manifest can't tell (missing, from another
+    /// scan, or a Managed Labels version or InstallomatorLabelsDisable change since).
+    /// - Parameter currentHash: SHA-256 of the label's file now; nil when there's none.
+    static func carriedBrokenLabels(_ labels: [String], brokenListVersion: String, currentVersion: String,
+                                    manifest: LabelManifest?, managedVersion: String,
+                                    installomatorLabelsEnabled: Bool,
+                                    currentHash: (String) -> String?) -> Set<String> {
+        if brokenListVersion == currentVersion { return Set(labels) }
+        guard let manifest, manifest.labelsVersion == brokenListVersion,
+              manifest.managedVersion == managedVersion,
+              manifest.installomatorLabelsEnabled == installomatorLabelsEnabled else { return [] }
+        return Set(labels.filter { label in
+            guard let recorded = manifest.labels[label] else { return false }
+            return recorded == currentHash(label)
+        })
+    }
+
     static func load() -> LabelManifest? {
         guard let data = try? Data(contentsOf: AppConstants.scanLabelManifestFileURL) else { return nil }
         return try? JSONDecoder().decode(LabelManifest.self, from: data)
