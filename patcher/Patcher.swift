@@ -583,6 +583,7 @@ extension Patcher {
                 "lastScanBrokenLabels": [String](),
                 "stageBrokenLabels":    [String](),
                 "stageFailedAttempts":  [String: Int](),
+                "stageLabelHashes":     [String: String](),
                 "applyFailedAttempts":  [String: Int](),
                 "applyBrokenVersions":  [String: String]()
             ])

@@ -102,6 +102,7 @@
 				PresenterTypes.swift,
 				SelfUpdater.swift,
 				SignatureInspector.swift,
+				StageBrokenState.swift,
 				ZshScriptRunner.swift,
 			);
 			target = 1B319C342F925CD300860CB7 /* patcherTests */;

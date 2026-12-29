@@ -1523,15 +1523,18 @@ func loadPreviousBrokenState() -> (labels: [String], installomatorVersion: Strin
 }
 
 
-func loadStageBrokenState() -> (labels: [String], installomatorVersion: String, failedAttempts: [String: Int]) {
+func loadStageBrokenState() -> (labels: [String], installomatorVersion: String, failedAttempts: [String: Int],
+                                 labelHashes: [String: String], managedLabelsVersion: String?) {
     guard let data = try? Data(contentsOf: AppConstants.patcherConfigFileURL),
           let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-        return ([], "", [:])
+        return ([], "", [:], [:], nil)
     }
     let labels = config["stageBrokenLabels"] as? [String] ?? []
     let version = config["stageInstallomatorVersion"] as? String ?? ""
     let failedAttempts = config["stageFailedAttempts"] as? [String: Int] ?? [:]
-    return (labels, version, failedAttempts)
+    let labelHashes = config["stageLabelHashes"] as? [String: String] ?? [:]
+    let managedVersion = config["stageManagedLabelsVersion"] as? String
+    return (labels, version, failedAttempts, labelHashes, managedVersion)
 }
 
 func loadApplyBrokenState() -> (failedAttempts: [String: Int], brokenVersions: [String: String]) {
@@ -3856,19 +3859,29 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
     let previousApplyBrokenState = loadApplyBrokenState()
     var applyBrokenVersions = previousApplyBrokenState.brokenVersions
 
-    // Load previous stage broken state
+    // Load previous stage broken state. Each label's failures carry over until its own
+    // label file changes; a new Managed Labels version resets them all.
+    var labelHashCache: [String: String?] = [:]
+    func currentLabelHash(_ label: String) -> String? {
+        if let cached = labelHashCache[label] { return cached }
+        let hash = resolveLabel(name: label).flatMap { LabelManifest.hashes(of: [$0])[label] }
+        labelHashCache[label] = hash
+        return hash
+    }
+    let managedLabelsVersion = loadManagedLabelsVersion()
     let previousStageState = loadStageBrokenState()
-    let stageBrokenAutoSkip: Set<String>
-    var stageFailedAttempts = previousStageState.failedAttempts
+    let carried = StageBrokenState.carriedOver(
+        brokenLabels: previousStageState.labels, failedAttempts: previousStageState.failedAttempts,
+        recordedHashes: previousStageState.labelHashes,
+        recordedManagedVersion: previousStageState.managedLabelsVersion, managedVersion: managedLabelsVersion,
+        currentHash: currentLabelHash)
+    let stageBrokenAutoSkip = carried.state.brokenLabels
+    var stageFailedAttempts = carried.state.failedAttempts
     var newlyStageBrokenLabels: [String] = []
-
-    if previousStageState.installomatorVersion == currentInstallomatorVersion && !currentInstallomatorVersion.isEmpty {
-        stageBrokenAutoSkip = Set(previousStageState.labels)
-    } else {
-        // New Installomator version — reset broken state and attempt counts
-        stageBrokenAutoSkip = []
-        stageFailedAttempts = [:]
-        Logger.log("ℹ️ Installomator version changed or first run — resetting stage broken labels")
+    if !carried.reset.isEmpty {
+        let why = previousStageState.managedLabelsVersion.map { $0 != managedLabelsVersion } == true
+            ? "Managed Labels version changed" : "label file changed"
+        Logger.log("ℹ️ Resetting stage failures (\(why)): \(carried.reset.joined(separator: ", "))")
     }
 
     if !stageBrokenAutoSkip.isEmpty {
@@ -4233,14 +4246,10 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
             }
         }
 
-        // Compute updated broken labels — union if same version, fresh list if version changed
-        let updatedStageBrokenLabels: [String]
-        if previousStageState.installomatorVersion == currentInstallomatorVersion && !currentInstallomatorVersion.isEmpty {
-            let combined = Set(previousStageState.labels).union(newlyStageBrokenLabels)
-            updatedStageBrokenLabels = combined.sorted()
-        } else {
-            updatedStageBrokenLabels = newlyStageBrokenLabels.sorted()
-        }
+        // Carried-over broken labels plus this run's, each recorded with its label file.
+        let updatedStageState = StageBrokenState(brokenLabels: stageBrokenAutoSkip.union(newlyStageBrokenLabels),
+                                                 failedAttempts: stageFailedAttempts)
+        let updatedStageBrokenLabels = updatedStageState.brokenLabels.sorted()
 
         let stageEnd = Date()
         let duration = stageEnd.timeIntervalSince(stageStart)
@@ -4263,6 +4272,8 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
             "stageBrokenLabels": updatedStageBrokenLabels,
             "stageInstallomatorVersion": currentInstallomatorVersion,
             "stageFailedAttempts": stageFailedAttempts,
+            "stageLabelHashes": updatedStageState.hashesToRecord(currentHash: currentLabelHash),
+            "stageManagedLabelsVersion": managedLabelsVersion,
             "applyBrokenVersions": applyBrokenVersions
         ])
 
