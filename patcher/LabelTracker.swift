@@ -83,9 +83,20 @@ enum LabelTracker {
         cacheMetaURL: AppConstants.patcherConfigFolderURL.appendingPathComponent("label_tracker_meta.plist"),
         maxCacheAge: maxCacheAge)
 
-    /// Entries keyed by label, loaded on first use (once per process). Nil when both the
+    /// A parsed tracker file.
+    struct Snapshot {
+        /// Entries keyed by label. Empty when the file is too old to use.
+        let entries: [String: Entry]
+        /// The tracker's fingerprint of upstream Installomator's whole label set (see
+        /// `InstallomatorLabels.fingerprint`). Nil in older files and in files too old to use.
+        let labelsSHA256: String?
+    }
+
+    /// The tracker data, loaded on first use (once per process). Nil when both the
     /// fallback and scan use are disabled, or no usable tracker data could be loaded.
-    private static let entries: [String: Entry]? = load()
+    private static let snapshot: Snapshot? = load()
+
+    private static var entries: [String: Entry]? { snapshot?.entries }
 
     private static let fallbackEnabled = Preferences().labelTrackerFallbackEnabled
     private static let scanEnabled = Preferences().labelTrackerScanEnabled
@@ -96,8 +107,13 @@ enum LabelTracker {
     /// failing label, so every full scan leaves a fresh cached copy for Available
     /// Software's default catalog on Macs with no preferences configured.
     static func preload() {
-        _ = entries
+        _ = snapshot
     }
+
+    /// The tracker's fingerprint of upstream Installomator `main`'s label set, which
+    /// label updates compare with the local labels. Nil when the tracker is disabled or
+    /// unavailable, its data is too old, or the file predates the fingerprint.
+    static var upstreamLabelsSHA256: String? { snapshot?.labelsSHA256 }
 
     /// The tracker's entry for a label, when the tracker currently resolves it.
     static func resolvedEntry(for label: String) -> Entry? {
@@ -436,7 +452,7 @@ enum LabelTracker {
 
     // MARK: - Loading
 
-    private static func load() -> [String: Entry]? {
+    private static func load() -> Snapshot? {
         let prefs = Preferences()
         guard prefs.labelTrackerFallbackEnabled || prefs.labelTrackerScanEnabled else {
             Logger.log("ℹ️ Installomator-Tracker disabled (LabelTrackerFallbackEnabled and LabelTrackerScanEnabled = false)")
@@ -452,22 +468,28 @@ enum LabelTracker {
             Logger.log("⚠️ Installomator-Tracker data unavailable for this run")
             return nil
         }
-        guard let entries = parse(data) else {
+        guard let snapshot = parseSnapshot(data) else {
             Logger.log("⚠️ Installomator-Tracker data could not be parsed — not used this run")
             return nil
         }
-        let resolvedCount = entries.values.filter(\.resolved).count
-        Logger.log("🛰️ Installomator-Tracker data loaded: \(entries.count) labels, \(resolvedCount) resolved")
-        return entries
+        let resolvedCount = snapshot.entries.values.filter(\.resolved).count
+        Logger.log("🛰️ Installomator-Tracker data loaded: \(snapshot.entries.count) labels, \(resolvedCount) resolved")
+        return snapshot
+    }
+
+    /// The entries of a tracker file (see `parseSnapshot`).
+    static func parse(_ data: Data) -> [String: Entry]? {
+        parseSnapshot(data)?.entries
     }
 
     /// Accepts either a top-level array of label objects, or
-    /// `{"generatedAt": "<ISO 8601>", "labels": [...]}` — in which case data older than
-    /// 48 hours is treated as stale (the tracker has stopped updating).
-    static func parse(_ data: Data) -> [String: Entry]? {
+    /// `{"generatedAt": "<ISO 8601>", "labelsSHA256": "<hex>", "labels": [...]}` — in which
+    /// case data older than 48 hours is treated as stale (the tracker has stopped updating).
+    static func parseSnapshot(_ data: Data) -> Snapshot? {
         guard let json = try? JSONSerialization.jsonObject(with: data) else { return nil }
 
         let items: [[String: Any]]
+        var labelsSHA256: String?
         if let array = json as? [[String: Any]] {
             items = array
         } else if let object = json as? [String: Any], let array = object["labels"] as? [[String: Any]] {
@@ -475,9 +497,10 @@ enum LabelTracker {
                let date = ISO8601DateFormatter().date(from: generated),
                Date().timeIntervalSince(date) > maxGeneratedAge {
                 Logger.log("⚠️ Installomator-Tracker data was generated \(generated) — too old, not used")
-                return [:]
+                return Snapshot(entries: [:], labelsSHA256: nil)
             }
             items = array
+            labelsSHA256 = (object["labelsSHA256"] as? String).flatMap { $0.isEmpty ? nil : $0.lowercased() }
         } else {
             return nil
         }
@@ -503,6 +526,6 @@ enum LabelTracker {
                                    osVersionDependent: item["osVersionDependent"] as? Bool ?? false,
                                    raw: item)
         }
-        return entries
+        return Snapshot(entries: entries, labelsSHA256: labelsSHA256)
     }
 }
