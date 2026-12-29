@@ -523,6 +523,14 @@
         "eclipseideforjavadevelopers"
       ],
       "reason": "Different packages that all install Eclipse.app; any preferred label would replace another package. Left for admins to choose."
+    },
+    {
+      "id": "yubikeymanager",
+      "members": [
+        "yubikeymanager",
+        "yubikeymanagerqt"
+      ],
+      "reason": "Not duplicates: yubikeymanager is the CLI (ykman) and yubikeymanagerqt is the GUI app; they install side by side."
     }
   ]
 }
