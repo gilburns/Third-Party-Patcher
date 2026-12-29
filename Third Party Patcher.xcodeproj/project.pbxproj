@@ -90,6 +90,7 @@
 				DockCleaner.swift,
 				DuplicateLabels.swift,
 				InstallomatorLabels.swift,
+				LabelManifest.swift,
 				LabelTracker.swift,
 				LiveProgress.swift,
 				MetadataSyncer.swift,
