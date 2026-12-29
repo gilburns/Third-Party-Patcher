@@ -122,7 +122,9 @@ def main():
         return 0
 
     with args.tracker.open(encoding="utf-8") as f:
-        items = json.load(f)
+        data = json.load(f)
+    # Tracker schema 2 wraps the label array: {"schemaVersion": 2, ..., "labels": [...]}.
+    items = data["labels"] if isinstance(data, dict) else data
     sections = compare(doc, items)
     if not sections:
         print("Nothing to review: the list covers every duplicate group in the tracker data.")
