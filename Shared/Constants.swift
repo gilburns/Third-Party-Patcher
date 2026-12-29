@@ -196,6 +196,12 @@ nonisolated struct AppConstants {
             .appendingPathComponent("duplicate_labels.json")
     }()
 
+    /// The label files the last scan ran against (LabelManifest), for changed-labels scans.
+    static let scanLabelManifestFileURL: URL = {
+        patcherConfigFolderURL
+            .appendingPathComponent("scan_label_manifest.json")
+    }()
+
     /// Cached copy of Installomator-Tracker's label_status.json, refreshed by patcher.
     static let labelTrackerCacheFileURL: URL = {
         patcherConfigFolderURL

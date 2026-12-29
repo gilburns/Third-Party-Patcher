@@ -423,6 +423,13 @@ struct ShouldRunTests {
         #expect(scheduler.shouldRunScan(state: state, now: Date()))
     }
 
+    @Test func neverRunAndElapsedScansAreFull() {
+        #expect(scheduler.scanKind(state: SchedulerState(), now: Date()) == .full)
+        var state = SchedulerState()
+        state.lastScanDate = Date().addingTimeInterval(-31 * 24 * 3600)
+        #expect(scheduler.scanKind(state: state, now: Date()) == .full)
+    }
+
     // MARK: Check
 
     @Test func shouldCheckWhenNeverRun() {

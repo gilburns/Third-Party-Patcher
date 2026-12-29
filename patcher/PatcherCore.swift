@@ -327,9 +327,16 @@ func countStageableUpdates() -> Int {
 }
 
 // MARK: - Start Scanning
+/// Scans labels and writes their discovered or scanned plists.
 /// Returns false when no label files were available, so nothing was scanned.
+///
+/// - Parameter changedLabelsOnly: run only the labels added or changed since the last
+///   scan (see `LabelManifest`), plus labels no scan has evaluated yet, such as one that is
+///   no longer ignored as a duplicate. Removed labels' plists are cleaned up, and the
+///   broken list carries over except for labels that changed. Falls back to every label
+///   when the last scan's labels aren't known or can't be compared.
 @discardableResult
-func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) -> Bool {
+func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int, Int, String) -> Void)? = nil) -> Bool {
     let scanStart = Date()
     let iso = ISO8601DateFormatter()
     Logger.log("🔍 Scan started at \(iso.string(from: scanStart))")
@@ -359,9 +366,33 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
     Logger.log("📦 Labels version: \(currentInstallomatorVersion)")
 
     let previousBrokenState = loadPreviousBrokenState()
-    let brokenAutoSkip: Set<String> = previousBrokenState.installomatorVersion == currentInstallomatorVersion
-        ? Set(previousBrokenState.labels)
-        : []
+
+    // The label files this scan runs against, saved at the end for the next changed-labels scan.
+    let currentLabelHashes = LabelManifest.hashes(of: shFiles)
+    let managedVersion = loadManagedLabelsVersion()
+    var changes: (added: Set<String>, changed: Set<String>, removed: Set<String>)?
+    if changedLabelsOnly {
+        switch LabelManifest.plan(previous: LabelManifest.load(), current: currentLabelHashes,
+                                  managedVersion: managedVersion,
+                                  installomatorLabelsEnabled: !preferences.installomatorLabelsDisable,
+                                  brokenListVersion: previousBrokenState.installomatorVersion) {
+        case .changes(let added, let changed, let removed):
+            changes = (added, changed, removed)
+        case .fullScan(let reason):
+            Logger.log("ℹ️ Changed-labels scan: \(reason) — scanning every label instead.")
+        }
+    }
+
+    // A changed-labels scan keeps the last scan's broken list, which belongs to the labels
+    // it ran against, but retries labels whose files changed since.
+    let brokenAutoSkip: Set<String>
+    if let changes {
+        brokenAutoSkip = Set(previousBrokenState.labels).subtracting(changes.changed)
+    } else {
+        brokenAutoSkip = previousBrokenState.installomatorVersion == currentInstallomatorVersion
+            ? Set(previousBrokenState.labels)
+            : []
+    }
     if !brokenAutoSkip.isEmpty {
         Logger.log("⚠️ Auto-skipping \(brokenAutoSkip.count) label(s) broken in version \(currentInstallomatorVersion): \(brokenAutoSkip.sorted().joined(separator: ", "))")
     }
@@ -369,6 +400,42 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
     guard !shFiles.isEmpty else {
         Logger.log("❌ No label files found — nothing to scan. Add managed labels or enable Installomator labels.")
         return false
+    }
+
+    func isIgnored(_ label: String) -> Bool {
+        !ignoredPatterns.isEmpty && labelIsIgnored(label, patterns: ignoredPatterns) && !requiredLabels.contains(label)
+    }
+
+    var filesToScan = shFiles
+    if let changes {
+        // Labels no scan has evaluated: neither discovered nor scanned, and not ignored,
+        // broken or waiting out the GitHub rate limit.
+        let fm = FileManager.default
+        let deferred = Set(GitHubRateLimit.loadDeferral().labels)
+        let unevaluated = Set(allLabelNames).subtracting(changes.added).subtracting(changes.changed).filter { label in
+            !isIgnored(label) && !brokenAutoSkip.contains(label) && !deferred.contains(label)
+                && !fm.fileExists(atPath: AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(label).plist").path)
+                && !fm.fileExists(atPath: AppConstants.patcherScannedFolderURL.appendingPathComponent("\(label).plist").path)
+        }
+        let targets = changes.added.union(changes.changed).union(unevaluated)
+        filesToScan = shFiles.filter { targets.contains($0.deletingPathExtension().lastPathComponent) }
+
+        Logger.log("🔍 Changed-labels scan: \(changes.added.count) added, \(changes.changed.count) changed, \(changes.removed.count) removed, \(unevaluated.count) not yet evaluated")
+        for (title, labels) in [("Added", changes.added), ("Changed", changes.changed),
+                                ("Removed", changes.removed), ("Not yet evaluated", unevaluated)] where !labels.isEmpty {
+            Logger.log("   \(title): \(labels.sorted().joined(separator: ", "))")
+        }
+        for label in changes.removed.sorted() {
+            removeDiscoveredPlistIfPresent(label: label)
+            removeScannedPlistIfPresent(label: label)
+            removeStagedInstallFileIfPresent(label: label)
+        }
+        // Labels that are ignored now, for instance as the duplicate of an added label.
+        // A full scan does the same for every ignored label.
+        for label in allLabelNames where !targets.contains(label) && isIgnored(label) {
+            removeDiscoveredPlistIfPresent(label: label)
+            removeStagedInstallFileIfPresent(label: label)
+        }
     }
 
     let scriptPath = ZshScriptRunner.writeScriptToFile(AppConstants.processLabelZsh)!.path
@@ -382,6 +449,7 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
     var recoveredLabels: Set<String> = []
     var gitHubDeferredLabels: Set<String> = []
     var gitHubFallbackLabels: [String] = []
+    var resolvedLabels: Set<String> = []
 
     if let reset = GitHubRateLimit.resetDate() {
         let time = DateFormatter.localizedString(from: reset, dateStyle: .none, timeStyle: .short)
@@ -389,7 +457,7 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
     }
 
     // Iterate through each script file
-    for fileURL in shFiles {
+    for fileURL in filesToScan {
         let label = fileURL.deletingPathExtension().lastPathComponent
 
         if !ignoredPatterns.isEmpty && labelIsIgnored(label, patterns: ignoredPatterns) {
@@ -422,7 +490,7 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
         }
 
         scannedCount += 1
-        progressHandler?(scannedCount, shFiles.count, label)
+        progressHandler?(scannedCount, filesToScan.count, label)
         Logger.log("--------------------------------------------------")
         Logger.log("📜 Processing script: \(fileURL.lastPathComponent)")
 
@@ -453,6 +521,7 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
         }
         if jsonDict["resolvedVia"] as? String == "tracker" { trackerResolvedLabels.append(label) }
         if brokenRetriedLabels.contains(label) { recoveredLabels.insert(label) }
+        resolvedLabels.insert(label)
 
         // Now we have jsonDict containing parsed output from the script
         processScriptData(jsonDict)
@@ -462,8 +531,12 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
     // - Same Installomator version: carry forward skipped labels and merge any newly broken ones,
     //   minus broken labels that were retried and resolved this time
     // - New Installomator version: start fresh with only what broke this scan
+    // - Changed-labels scan: carry forward, minus labels removed or resolved this time
     let updatedBrokenLabels: [String]
-    if previousBrokenState.installomatorVersion == currentInstallomatorVersion {
+    if let changes {
+        updatedBrokenLabels = Set(previousBrokenState.labels).subtracting(changes.removed)
+            .subtracting(resolvedLabels).union(newlyBrokenLabels).sorted()
+    } else if previousBrokenState.installomatorVersion == currentInstallomatorVersion {
         updatedBrokenLabels = Array(Set(previousBrokenState.labels).union(newlyBrokenLabels)
             .subtracting(recoveredLabels)).sorted()
     } else {
@@ -472,7 +545,7 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
 
     let scanEnd = Date()
     let duration = scanEnd.timeIntervalSince(scanStart)
-    Logger.log("✅ Scan complete — \(scannedCount) scanned, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
+    Logger.log("✅ \(changes == nil ? "Scan" : "Changed-labels scan") complete — \(scannedCount) scanned, \(ignoredCount) ignored, \(brokenSkippedCount) broken-skipped, \(newlyBrokenLabels.count) newly broken, \(trackerResolvedLabels.count) via tracker, \(recoveredLabels.count) of \(brokenRetriedLabels.count) broken retried recovered, \(gitHubDeferredLabels.count) deferred by GitHub rate limit, \(gitHubFallbackLabels.count) resolved despite GitHub rate limit, \(String(format: "%.2f", duration))s")
     if !newlyBrokenLabels.isEmpty {
         Logger.log("⚠️ Newly broken labels: \(newlyBrokenLabels.joined(separator: ", "))")
     }
@@ -487,6 +560,28 @@ func scanAppsForUpdates(progressHandler: ((Int, Int, String) -> Void)? = nil) ->
     }
     if !updatedBrokenLabels.isEmpty {
         Logger.log("📋 Cumulative broken labels (\(updatedBrokenLabels.count)): \(updatedBrokenLabels.joined(separator: ", "))")
+    }
+
+    defer {
+        LabelManifest(managedVersion: managedVersion,
+                      installomatorLabelsEnabled: !preferences.installomatorLabelsDisable,
+                      labelsVersion: currentInstallomatorVersion,
+                      labels: currentLabelHashes).save()
+    }
+
+    if changes != nil {
+        let scannedLabels = Set(filesToScan.map { $0.deletingPathExtension().lastPathComponent })
+        updateConfigJSON([
+            "lastScanChangedStart": iso.string(from: scanStart),
+            "lastScanChangedEnd": iso.string(from: scanEnd),
+            "lastScanChangedDurationSeconds": duration,
+            "lastScanChangedLabels": scannedLabels.sorted(),
+            // The broken list now belongs to these labels.
+            "lastScanFullInstallomatorVersion": currentInstallomatorVersion,
+            "lastScanBrokenLabels": updatedBrokenLabels
+        ])
+        saveGitHubDeferral(deferred: gitHubDeferredLabels, attempted: scannedLabels)
+        return true
     }
 
     updateConfigJSON([

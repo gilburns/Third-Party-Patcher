@@ -116,8 +116,12 @@ struct PatcherScheduler {
         // A phase the battery or metered-network policy blocks counts as not due: its
         // timer isn't reset, so it runs on a later cycle once the Mac is on AC, charged,
         // or on an unmetered network.
-        let scanDue      = shouldRunScan(state: state, now: now)
-                           && !blocked(.scan, "Scan")
+        let scanKind     = self.scanKind(state: state, now: now)
+        let scanAllowed  = scanKind != nil && !blocked(.scan, "Scan")
+        // A full scan covers check, light scan and the rate-limit retry; a changed-labels
+        // scan covers only the labels it runs, so they stay due.
+        let scanDue      = scanAllowed && scanKind == .full
+        let changedLabelsScanDue = scanAllowed && scanKind == .changedLabels
         // Light scan is only relevant when full scan won't already cover it this cycle.
         // It needs the network only when it finds newly-installed labels (scanSingleLabel).
         let lightScanDue = !scanDue && shouldRunLightScan(state: state, now: now)
@@ -157,7 +161,7 @@ struct PatcherScheduler {
         // to https://www.apple.com/library/test/success.html on a network error.
         // apply is intentionally excluded — it runs from already-staged files.
         // lightScan is included because scanSingleLabel (called on hits) needs the network.
-        let networkPhaseDue = scanDue || lightScanDue || checkDue || gitHubRetryDue || stageRuns || metadataDue || selfUpdateDue
+        let networkPhaseDue = scanDue || changedLabelsScanDue || lightScanDue || checkDue || gitHubRetryDue || stageRuns || metadataDue || selfUpdateDue
         let networkOK: Bool
         if networkPhaseDue {
             networkOK = isInternetAvailable()
@@ -197,6 +201,21 @@ struct PatcherScheduler {
                 if prefs.logRetentionDays > 0 {
                     runSubcommand("cleanLogs")
                 }
+            }
+        }
+
+        // ── Changed-labels scan ───────────────────────────────────────────────
+        // Labels were updated since the last scan: scan only the labels added or
+        // changed. Not a full scan, so the scan and check timers are left alone.
+        if changedLabelsScanDue && networkOK {
+            writeActivePhase("scan")
+            let scanStatus = runSubcommandStatus("scan", args: ["--changed-labels"])
+            clearActivePhase()
+            if scanStatus == AppConstants.labelsUnavailableExitCode {
+                Logger.log("⚠️ Changed-labels scan: no labels available — will retry next cycle.")
+            } else {
+                state.installomatorVersionAtLastScan = loadEffectiveLabelsVersion()
+                dirty = true
             }
         }
 
@@ -490,10 +509,23 @@ struct PatcherScheduler {
 
     // MARK: - Per-subcommand due checks
 
+    /// What a scan has to cover.
+    enum ScanKind: Equatable {
+        /// Every label: the scan interval elapsed or no scan has run.
+        case full
+        /// Labels were updated since the last scan: only the added or changed ones
+        /// (`patcher scan --changed-labels`, which scans every label when it can't tell).
+        case changedLabels
+    }
+
     func shouldRunScan(state: SchedulerState, now: Date) -> Bool {
+        scanKind(state: state, now: now) != nil
+    }
+
+    func scanKind(state: SchedulerState, now: Date) -> ScanKind? {
         guard let lastScan = state.lastScanDate else {
             Logger.log("ℹ️ Scan: never run — scheduling now.")
-            return true
+            return .full
         }
 
         let intervalDays = prefs.scanIntervalDays
@@ -501,20 +533,20 @@ struct PatcherScheduler {
 
         if daysSince >= intervalDays {
             Logger.log("ℹ️ Scan: due (\(daysSince)d since last, interval \(intervalDays)d).")
-            return true
+            return .full
         }
 
         if prefs.scanOnLabelUpdate {
             let current = loadEffectiveLabelsVersion()
             let atLastScan = state.installomatorVersionAtLastScan ?? ""
             if !current.isEmpty && current != atLastScan {
-                Logger.log("ℹ️ Scan: labels updated (\(atLastScan.isEmpty ? "none" : atLastScan) → \(current)) — triggering scan.")
-                return true
+                Logger.log("ℹ️ Scan: labels updated (\(atLastScan.isEmpty ? "none" : atLastScan) → \(current)) — scanning changed labels.")
+                return .changedLabels
             }
         }
 
         Logger.log("ℹ️ Scan: not due (\(daysSince)/\(intervalDays)d since last scan).")
-        return false
+        return nil
     }
 
     func shouldRetryGitHubDeferred(now: Date) -> Bool {

@@ -27,6 +27,9 @@ extension Patcher {
         @Flag(name: .long, help: "Show a progress window (used when triggered from PatcherMenu).")
         var userInitiated: Bool = false
 
+        @Flag(name: .long, help: "Scan only labels added or changed since the last scan (used by the scheduler after a label update). Scans every label when the last scan's labels can't be compared.")
+        var changedLabels: Bool = false
+
         func run() throws {
             Logger.log("Patcher Version: \(AppConstants.patcherVersion)")
             Logger.log("Process ID: \(AppConstants.currentPid)")
@@ -59,7 +62,7 @@ extension Patcher {
                 total:   total
             ) : nil
 
-            let labelsAvailable = scanAppsForUpdates { current, total, labelName in
+            let labelsAvailable = scanAppsForUpdates(changedLabelsOnly: changedLabels) { current, total, labelName in
                 PhaseProgress.item(current: current, total: total, label: labelName)
                 dialog?.setProgress(current, of: total, label: .scanningLabel(labelName),
                                     icon: resolveLabelIcon(label: labelName))
