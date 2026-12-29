@@ -52,6 +52,36 @@ struct LabelManifestTests {
         }
     }
 
+    // MARK: - Carrying broken labels over
+
+    private func carried(version: String = "v2", manifest m: LabelManifest?, current: [String: String],
+                         managed: String = "", enabled: Bool = true) -> Set<String> {
+        LabelManifest.carriedBrokenLabels(["broken", "fixed"], brokenListVersion: "v1", currentVersion: version,
+                                          manifest: m, managedVersion: managed,
+                                          installomatorLabelsEnabled: enabled, currentHash: { current[$0] })
+    }
+
+    @Test func sameVersionCarriesEveryBrokenLabel() {
+        #expect(carried(version: "v1", manifest: nil, current: [:]) == ["broken", "fixed"])
+    }
+
+    @Test func newVersionCarriesOnlyUnchangedLabels() {
+        let m = manifest(["broken": "1", "fixed": "2"])
+        #expect(carried(manifest: m, current: ["broken": "1", "fixed": "9"]) == ["broken"])
+    }
+
+    @Test func newVersionWithoutAUsableManifestCarriesNothing() {
+        let current = ["broken": "1", "fixed": "2"]
+        #expect(carried(manifest: nil, current: current).isEmpty)
+        #expect(carried(manifest: manifest(current, version: "v0"), current: current).isEmpty)
+        #expect(carried(manifest: manifest(current, managed: "1"), current: current, managed: "2").isEmpty)
+        #expect(carried(manifest: manifest(current), current: current, enabled: false).isEmpty)
+    }
+
+    @Test func labelsMissingFromTheManifestOrDiskAreNotCarried() {
+        #expect(carried(manifest: manifest(["broken": "1"]), current: ["fixed": "2"]).isEmpty)
+    }
+
     @Test func hashesLabelFiles() throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("LabelManifestTests-\(UUID().uuidString)")

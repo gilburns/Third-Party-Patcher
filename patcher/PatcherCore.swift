@@ -389,9 +389,7 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
     if let changes {
         brokenAutoSkip = Set(previousBrokenState.labels).subtracting(changes.changed)
     } else {
-        brokenAutoSkip = previousBrokenState.installomatorVersion == currentInstallomatorVersion
-            ? Set(previousBrokenState.labels)
-            : []
+        brokenAutoSkip = carriedScanBrokenLabels(previousBrokenState, currentVersion: currentInstallomatorVersion)
     }
     if !brokenAutoSkip.isEmpty {
         Logger.log("⚠️ Auto-skipping \(brokenAutoSkip.count) label(s) broken in version \(currentInstallomatorVersion): \(brokenAutoSkip.sorted().joined(separator: ", "))")
@@ -530,17 +528,15 @@ func scanAppsForUpdates(changedLabelsOnly: Bool = false, progressHandler: ((Int,
     // Build the persistent broken label list:
     // - Same Installomator version: carry forward skipped labels and merge any newly broken ones,
     //   minus broken labels that were retried and resolved this time
-    // - New Installomator version: start fresh with only what broke this scan
+    // - New Installomator version: carry forward only labels whose file is unchanged
     // - Changed-labels scan: carry forward, minus labels removed or resolved this time
     let updatedBrokenLabels: [String]
     if let changes {
         updatedBrokenLabels = Set(previousBrokenState.labels).subtracting(changes.removed)
             .subtracting(resolvedLabels).union(newlyBrokenLabels).sorted()
-    } else if previousBrokenState.installomatorVersion == currentInstallomatorVersion {
-        updatedBrokenLabels = Array(Set(previousBrokenState.labels).union(newlyBrokenLabels)
-            .subtracting(recoveredLabels)).sorted()
     } else {
-        updatedBrokenLabels = newlyBrokenLabels.sorted()
+        updatedBrokenLabels = Array(brokenAutoSkip.union(newlyBrokenLabels)
+            .subtracting(recoveredLabels)).sorted()
     }
 
     let scanEnd = Date()
@@ -729,9 +725,7 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
     Logger.log("📦 Labels version: \(currentInstallomatorVersion)")
 
     let previousBrokenState = loadPreviousBrokenState()
-    let brokenAutoSkip: Set<String> = previousBrokenState.installomatorVersion == currentInstallomatorVersion
-        ? Set(previousBrokenState.labels)
-        : []
+    let brokenAutoSkip = carriedScanBrokenLabels(previousBrokenState, currentVersion: currentInstallomatorVersion)
     if !brokenAutoSkip.isEmpty {
         Logger.log("⚠️ Auto-skipping \(brokenAutoSkip.count) label(s) broken in version \(currentInstallomatorVersion): \(brokenAutoSkip.sorted().joined(separator: ", "))")
     }
@@ -847,15 +841,10 @@ func checkDiscoveredAppsForUpdates(progressHandler: ((Int, Int, String, String) 
             processScriptData(jsonDict)
         }
 
-        // Merge broken labels with same version carry-forward logic,
-        // minus broken labels that were retried and resolved this time
-        let updatedBrokenLabels: [String]
-        if previousBrokenState.installomatorVersion == currentInstallomatorVersion {
-            updatedBrokenLabels = Array(Set(previousBrokenState.labels).union(newlyBrokenLabels)
-                .subtracting(recoveredLabels)).sorted()
-        } else {
-            updatedBrokenLabels = newlyBrokenLabels.sorted()
-        }
+        // Carried-over broken labels plus newly broken ones, minus broken labels that
+        // were retried and resolved this time
+        let updatedBrokenLabels = Array(brokenAutoSkip.union(newlyBrokenLabels)
+            .subtracting(recoveredLabels)).sorted()
 
         let checkEnd = Date()
         let duration = checkEnd.timeIntervalSince(checkStart)
@@ -1255,7 +1244,7 @@ func retryGitHubDeferredLabels() {
     if !newlyBroken.isEmpty {
         let currentVersion = loadEffectiveLabelsVersion()
         let previous = loadPreviousBrokenState()
-        let carried = previous.installomatorVersion == currentVersion ? Set(previous.labels) : []
+        let carried = carriedScanBrokenLabels(previous, currentVersion: currentVersion)
         let updated = carried.union(newlyBroken).sorted()
         Logger.log("⚠️ Newly broken labels: \(newlyBroken.joined(separator: ", "))")
         updateConfigJSON(["lastScanBrokenLabels": updated])
@@ -1511,6 +1500,17 @@ func loadEffectiveLabelsVersion() -> String {
     }
 }
 
+
+/// The scan-broken labels that still apply with the labels now on disk (see
+/// `LabelManifest.carriedBrokenLabels`): a label stays broken until its own file changes.
+func carriedScanBrokenLabels(_ previous: (labels: [String], installomatorVersion: String),
+                             currentVersion: String) -> Set<String> {
+    LabelManifest.carriedBrokenLabels(
+        previous.labels, brokenListVersion: previous.installomatorVersion, currentVersion: currentVersion,
+        manifest: LabelManifest.load(), managedVersion: loadManagedLabelsVersion(),
+        installomatorLabelsEnabled: !Preferences().installomatorLabelsDisable,
+        currentHash: { label in resolveLabel(name: label).flatMap { LabelManifest.hashes(of: [$0])[label] } })
+}
 
 func loadPreviousBrokenState() -> (labels: [String], installomatorVersion: String) {
     guard let data = try? Data(contentsOf: AppConstants.patcherConfigFileURL),
