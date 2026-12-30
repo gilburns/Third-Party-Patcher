@@ -15,6 +15,7 @@
 //    tpp://pending-downloads[/<label>]
 //    tpp://history[/<label>]       Software History, or one app's history
 //    tpp://activity                Installs & Tasks
+//    tpp://logs                    Logs (Installs & Tasks when ShowLogViewer is false)
 //    tpp://about                   About
 //
 //  Links only change what is on screen. They never install, defer or roll back.
@@ -33,6 +34,7 @@ nonisolated enum DeepLink: Equatable, Sendable {
     case pendingDownloads(label: String?)
     case history(label: String?)
     case activity
+    case logs
     case about
 
     static let scheme = "tpp"
@@ -66,6 +68,7 @@ nonisolated enum DeepLink: Equatable, Sendable {
         case "pending-downloads":       self = .pendingDownloads(label: label)
         case "history":                 self = .history(label: label)
         case "activity":                self = .activity
+        case "logs":                    self = .logs
         case "about":                   self = .about
         default:                        return nil
         }
@@ -103,6 +106,7 @@ nonisolated enum DeepLink: Equatable, Sendable {
         case .pendingDownloads(let label):  ("pending-downloads", label)
         case .history(let label):           ("history", label)
         case .activity:                     ("activity", nil)
+        case .logs:                         ("logs", nil)
         case .about:                        ("about", nil)
         }
         components.host = host

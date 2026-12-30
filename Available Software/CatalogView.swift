@@ -155,7 +155,7 @@ struct CatalogView: View {
     enum FilterMode: Hashable {
         case all, installed, notInstalled, category(String)
         case pendingUpdates, pendingDownloads, managedSoftware, updateHistory, about
-        case activity
+        case activity, logs
     }
 
     private var filteredItems: [CatalogViewModel.CatalogItem] {
@@ -368,6 +368,10 @@ struct CatalogView: View {
                 open(link)
             }
         }
+        // ShowLogViewer turned off while the Logs pane was open.
+        .onChange(of: vm.preferences.showLogViewer) { _, shown in
+            if !shown && filterMode == .logs { filterMode = .activity }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .reloadAvailableSoftware)) { _ in
             catalog.loadItems(preferences: vm.preferences)
         }
@@ -462,6 +466,8 @@ struct CatalogView: View {
             }
         case .activity:
             filterMode = .activity
+        case .logs:
+            filterMode = vm.preferences.showLogViewer ? .logs : .activity
         case .about:
             filterMode = .about
         }
@@ -553,6 +559,11 @@ struct CatalogView: View {
 
                 Section("Activity") {
                     activityRow
+                    if vm.preferences.showLogViewer {
+                        sidebarRow(.logs,
+                                   label: Text("Logs", comment: "Sidebar row under Activity: Patcher's log files, with search."),
+                                   icon: "doc.text.magnifyingglass", badge: 0)
+                    }
                 }
             }
             .listStyle(.sidebar)
@@ -671,6 +682,8 @@ struct CatalogView: View {
             case .activity:
                 ActivityView(catalog: catalog)
                     .environmentObject(vm)
+            case .logs:
+                LogViewerView()
             default:
                 // Catalog modes: all, installed, notInstalled, category
                 if let item = selectedItem {
