@@ -19,6 +19,7 @@ struct DeepLinkTests {
         #expect(parse("tpp://installed") == .installed)
         #expect(parse("tpp://not-installed") == .notInstalled)
         #expect(parse("tpp://activity") == .activity)
+        #expect(parse("tpp://logs") == .logs)
         #expect(parse("tpp://about") == .about)
         #expect(parse("tpp://pending-updates") == .pendingUpdates(label: nil))
         #expect(parse("tpp://pending-downloads") == .pendingDownloads(label: nil))
@@ -57,7 +58,7 @@ struct DeepLinkTests {
             .all, .installed, .notInstalled, .category("Web Browsers"), .app("firefoxpkg"),
             .details(label: nil), .details(label: "zoom"), .pendingUpdates(label: nil),
             .pendingUpdates(label: "zoom"), .pendingDownloads(label: "slack"),
-            .history(label: nil), .history(label: "firefoxpkg"), .activity, .about,
+            .history(label: nil), .history(label: "firefoxpkg"), .activity, .logs, .about,
         ]
         for link in links {
             #expect(DeepLink(url: link.url) == link)

@@ -1044,6 +1044,13 @@ struct Preferences {
         prefs["ShowAvailableSoftwareButton"] as? Bool ?? true
     }
 
+    /// When true, Available Software lists a Logs row under Activity that shows the log
+    /// files in /Library/Logs/Patcher, with a file picker and search.
+    /// Defaults to true.
+    var showLogViewer: Bool {
+        prefs["ShowLogViewer"] as? Bool ?? true
+    }
+
     /// When true, the "Download new Updates" option is shown in the Run Now menu.
     /// Defaults to true.
     var showMenuDownloadAction: Bool {

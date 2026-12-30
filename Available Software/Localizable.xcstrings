@@ -1,8 +1,33 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ — %@" : {
+      "comment" : "Logs pane file menu: one day's log. First %@ = log type (General, Updates), second = the date.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ — %2$@"
+          }
+        }
+      }
+    },
+    "%@ — Today (%@)" : {
+      "comment" : "Logs pane file menu: today's log. First %@ = log type (General, Updates), second = the date.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ — Today (%2$@)"
+          }
+        }
+      }
+    },
     "%@ → %@" : {
       "comment" : "Pending update or download tile. First %@ = installed version, second = the version it updates to."
+    },
+    "%@+" : {
+      "comment" : "Logs pane: a match count that reached the limit, e.g. 10,000+. %@ = the limit."
     },
     "%lld apps" : {
       "comment" : "About panel value: a number of apps. Singular form is in the catalog.",
@@ -23,6 +48,17 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "%lld of %@" : {
+      "comment" : "Logs pane search field: which match is selected. %lld = its position, %@ = how many matches there are.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$lld of %2$@"
           }
         }
       }
@@ -169,6 +205,9 @@
     "Couldn't install" : {
       "comment" : "Activity pane: a queued install finished without installing the app."
     },
+    "Couldn't Open the Log" : {
+      "comment" : "Logs pane: title shown when the log file can't be read."
+    },
     "Currently Installed" : {
 
     },
@@ -217,6 +256,9 @@
     },
     "Full Discovery Scan" : {
 
+    },
+    "General" : {
+      "comment" : "Logs pane file menu section: Patcher's main daily logs."
     },
     "Get Help" : {
 
@@ -282,6 +324,12 @@
     "Location" : {
 
     },
+    "Log File" : {
+      "comment" : "Logs pane: label of the menu that picks which log file to show."
+    },
+    "Logs" : {
+      "comment" : "Sidebar row under Activity: Patcher's log files, with search."
+    },
     "macOS" : {
       "comment" : "About panel row. Product name; do not translate."
     },
@@ -291,8 +339,14 @@
     "Managed Software" : {
 
     },
+    "Matching Lines Only" : {
+      "comment" : "Logs pane checkbox: show only the log lines that contain the search text."
+    },
     "Never" : {
 
+    },
+    "Next Match" : {
+      "comment" : "Logs pane button: go to the next search match."
     },
     "No applications have been discovered yet. Run a scan to get started." : {
 
@@ -311,6 +365,18 @@
     },
     "No history entries match the selected filter." : {
 
+    },
+    "No lines in this log contain “%@”." : {
+      "comment" : "Logs pane: message when no log line matches. %@ = the search text."
+    },
+    "No Logs" : {
+      "comment" : "Logs pane: title shown when the log folder has no log files."
+    },
+    "No matches" : {
+      "comment" : "Logs pane search field: the search text isn't in the log."
+    },
+    "No Matches" : {
+      "comment" : "Logs pane: title shown when no log line contains the search text."
     },
     "No Matching Events" : {
 
@@ -367,6 +433,9 @@
     "Open" : {
       "comment" : "Button: open the installed app."
     },
+    "Other" : {
+      "comment" : "Logs pane file menu section: log files that aren't daily Patcher logs."
+    },
     "Out of Scope" : {
       "comment" : "Status: the app is installed somewhere Patcher does not manage (such as the user's home folder)."
     },
@@ -376,6 +445,9 @@
     "Patcher hasn't applied any updates yet." : {
 
     },
+    "Patcher hasn't written any logs to /Library/Logs/Patcher yet." : {
+      "comment" : "Logs pane: message shown when the log folder has no log files."
+    },
     "Pending Downloads" : {
 
     },
@@ -384,6 +456,9 @@
     },
     "Preferences Diagnostic" : {
 
+    },
+    "Previous Match" : {
+      "comment" : "Logs pane button: go to the previous search match."
     },
     "Privacy Policy" : {
 
@@ -400,6 +475,9 @@
     },
     "Ready to install" : {
 
+    },
+    "Refresh" : {
+      "comment" : "Logs pane button: read the log folder and the open file again.\nLogs pane: tooltip of the Refresh button."
     },
     "Relaunch Now" : {
 
@@ -434,11 +512,17 @@
     "Search apps, publishers, keywords…" : {
 
     },
+    "Search this log" : {
+      "comment" : "Logs pane: placeholder of the search field."
+    },
     "Self-Service" : {
       "comment" : "History filter: show only apps the user installed from Available Software."
     },
     "Self-service install: v%@" : {
       "comment" : "History event: the user installed the app from Available Software. %@ = version."
+    },
+    "Show in Finder" : {
+      "comment" : "Logs pane button: reveal the open log file in Finder.\nLogs pane: tooltip of the Show in Finder button."
     },
     "Skipped — the app was open" : {
       "comment" : "Activity pane: an update the user asked for wasn't installed because the app was open and wasn't quit."
@@ -470,6 +554,9 @@
     "The app icon preference has been updated. Relaunch to apply the new icon to the Dock and app switcher." : {
 
     },
+    "Today (%@)" : {
+      "comment" : "Logs pane file submenu: today's log. %@ = the date."
+    },
     "Try a different search term, or select \"All Applications\"." : {
 
     },
@@ -498,11 +585,14 @@
     "Update Statistics" : {
 
     },
+    "Updated %@" : {
+      "comment" : "Logs pane status bar: when the log file was last written. %@ = date and time."
+    },
     "Updated: v%@ → v%@" : {
       "comment" : "History event. First %@ = old version, second = new version."
     },
     "Updates" : {
-      "comment" : "History filter: show only updates applied by Patcher."
+      "comment" : "Logs pane file menu section: the daily logs of installed updates."
     },
     "Updates Applied (All Time)" : {
 
@@ -521,6 +611,12 @@
     },
     "Working…" : {
       "comment" : "Activity pane: an unnamed background task is running."
+    },
+    "Wrap Lines" : {
+      "comment" : "Logs pane toggle: wrap long log lines to the window width."
+    },
+    "Wrap long lines" : {
+      "comment" : "Logs pane: tooltip of the Wrap Lines toggle."
     },
     "Your IT team hasn't configured any optional software titles." : {
 
