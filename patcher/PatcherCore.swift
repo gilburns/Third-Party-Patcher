@@ -1832,11 +1832,16 @@ func runMdfind(appWithExtension: String, ignoreExternalVolumes: Bool = false) ->
 }
 
 /// Paths that mdfind may surface but should never be treated as real installs
-/// (Trash contents, and Parallels/Virtual Machines shared Applications folders).
+/// (Trash contents, and Parallels/Virtual Machines shared Applications folders, browser apps, cloud storage).
 private func isIgnoredScanPath(_ path: String) -> Bool {
     if path.contains("/.Trash/") { return true }
+    if path.contains("/Applications/Chrome Apps.localized/") { return true }
+    if path.contains("/Applications/Edge Apps.localized/") { return true }
     if path.contains("/Applications (Parallels)/") { return true }
     if path.contains("/Applications (Virtual Machines)/") { return true }
+    if path.contains("/Library/CloudStorage/") { return true }
+    if path.contains("/Library/Daemon Containers/") { return true }
+    if path.contains("/Library/Mobile Documents/") { return true }
     return false
 }
 
