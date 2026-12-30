@@ -1835,8 +1835,9 @@ func runMdfind(appWithExtension: String, ignoreExternalVolumes: Bool = false) ->
 /// (Trash contents, and Parallels/Virtual Machines shared Applications folders, browser apps, cloud storage).
 private func isIgnoredScanPath(_ path: String) -> Bool {
     if path.contains("/.Trash/") { return true }
-    if path.contains("/Applications/Chrome Apps.localized/") { return true }
-    if path.contains("/Applications/Edge Apps.localized/") { return true }
+    // Chromium-based browsers keep web-app shims in "<Browser> Apps.localized"
+    // (Chrome Apps, Edge Apps, Brave Browser Apps, Vivaldi Apps, Chromium Apps, …).
+    if path.range(of: #"/Applications/[^/]+ Apps\.localized/"#, options: .regularExpression) != nil { return true }
     if path.contains("/Applications (Parallels)/") { return true }
     if path.contains("/Applications (Virtual Machines)/") { return true }
     if path.contains("/Library/CloudStorage/") { return true }
