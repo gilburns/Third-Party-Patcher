@@ -507,9 +507,9 @@ struct CatalogView: View {
             // dismiss the detail view, returning to the grid.
             List {
                 Section("Available Software") {
-                    sidebarRow(.all,          label: Text("All Applications"), icon: "square.grid.2x2",       badge: catalog.items.count)
-                    sidebarRow(.installed,    label: Text("Installed"),        icon: "checkmark.circle.fill",  badge: installedCount)
-                    sidebarRow(.notInstalled, label: Text("Not Installed"),    icon: "arrow.down.circle",      badge: notInstalledCount)
+                    sidebarRow(.all,          label: Text("All Applications"), icon: "square.grid.2x2.fill",       badge: catalog.items.count)
+                    sidebarRow(.installed,    label: Text("Installed"),        icon: "arrow.down.app.fill",  badge: installedCount)
+                    sidebarRow(.notInstalled, label: Text("Not Installed"),    icon: "arrow.down.app.dashed",      badge: notInstalledCount)
                 }
 
                 if !sortedCategories.isEmpty {
@@ -520,13 +520,11 @@ struct CatalogView: View {
                             HStack(spacing: 4) {
                                 Text("Categories")
                                     .lineLimit(1)
-                                // Flexible spacer + full-width row keeps the chevron at the
-                                // trailing edge whatever the title's length in each language.
-                                Spacer(minLength: 4)
                                 Image(systemName: "chevron.right")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                     .rotationEffect(.degrees(categoriesExpanded ? 90 : 0))
+                                Spacer(minLength: 4)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding()
@@ -537,7 +535,7 @@ struct CatalogView: View {
                         if categoriesExpanded {
                             ForEach(sortedCategories, id: \.name) { cat in
                                 // Category names come from the catalog metadata, not the app.
-                                sidebarRow(.category(cat.name), label: Text(verbatim: cat.name), icon: "tag", badge: cat.count)
+                                sidebarRow(.category(cat.name), label: Text(verbatim: cat.name), icon: "tag.fill", badge: cat.count)
                             }
                         }
                     }
