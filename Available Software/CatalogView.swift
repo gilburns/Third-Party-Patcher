@@ -543,30 +543,38 @@ struct CatalogView: View {
                     }
                 }
 
-                Divider()
-                    .padding(.bottom, -10)
-                
-                Section("Managed Software") {
+                Section {
                     sidebarRow(.managedSoftware,  label: Text("Software Details"),  icon: "desktopcomputer",         badge: vm.managedApps.count)
                     sidebarRow(.pendingUpdates,   label: Text("Pending Updates"),   icon: "arrow.down.circle.fill",  badge: vm.stagedPatches.count)
                     sidebarRow(.pendingDownloads, label: Text("Pending Downloads"), icon: "arrow.down.circle",       badge: pendingDownloadsCount)
                     sidebarRow(.updateHistory,    label: Text("Software History"),  icon: "clock.arrow.circlepath",  badge: 0)
                     sidebarRow(.about,            label: Text("About"),             icon: "info.circle.fill",        badge: 0)
+                } header: {
+                    dividedHeader(Text("Managed Software"))
                 }
 
-                Divider()
-                    .padding(.bottom, -10)
-
-                Section("Activity") {
+                Section {
                     activityRow
                     if vm.preferences.showLogViewer {
                         sidebarRow(.logs,
                                    label: Text("Logs", comment: "Sidebar row under Activity: Patcher's log files, with search."),
                                    icon: "doc.text.magnifyingglass", badge: 0)
                     }
+                } header: {
+                    dividedHeader(Text("Activity"))
                 }
             }
             .listStyle(.sidebar)
+        }
+    }
+
+    /// A section title with the separator line above it, as close to the title as the
+    /// line above "Available Software". A Divider on its own was a list row, and the
+    /// row plus the section's header spacing left a wide gap.
+    private func dividedHeader(_ title: Text) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Divider()
+            title
         }
     }
 
