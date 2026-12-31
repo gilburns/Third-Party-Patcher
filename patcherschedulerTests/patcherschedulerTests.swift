@@ -885,6 +885,94 @@ struct BatteryPreferenceTests {
     }
 }
 
+struct DiskSpaceTests {
+
+    private func gb(_ n: Double) -> DiskSpace { DiskSpace(availableBytes: Int64(n * 1_000_000_000)) }
+
+    @Test func belowFloorIsStrictAndZeroDisables() {
+        #expect(gb(14.9).isBelow(floorGB: 15))
+        #expect(!gb(15).isBelow(floorGB: 15))
+        #expect(!gb(0.1).isBelow(floorGB: 0))
+    }
+
+    @Test func onlyStageAndApplyAreGatedEachByItsOwnFloor() {
+        let disk = gb(10)
+        #expect(disk.blocks(.stage, stageFloorGB: 15, applyFloorGB: 5))
+        #expect(!disk.blocks(.apply, stageFloorGB: 15, applyFloorGB: 5))
+        #expect(disk.blocks(.apply, stageFloorGB: 15, applyFloorGB: 12))
+        #expect(!disk.blocks(.scan, stageFloorGB: 15, applyFloorGB: 12))
+        #expect(!disk.blocks(.check, stageFloorGB: 15, applyFloorGB: 12))
+    }
+
+    @Test func blockReasonNamesThePreference() {
+        let reason = gb(10).blockReason(for: .stage, stageFloorGB: 15, applyFloorGB: 5)
+        #expect(reason?.contains("DiskMinimumFreeGBStage (15 GB)") == true)
+        #expect(gb(10).blockReason(for: .apply, stageFloorGB: 15, applyFloorGB: 5) == nil)
+    }
+
+    @Test func failuresUnderTwoGigabytesAreExplainedEvenWithTheFloorOff() {
+        #expect(gb(1.5).explainsFailure(floorGB: 0))
+        #expect(!gb(3).explainsFailure(floorGB: 0))
+        #expect(gb(3).explainsFailure(floorGB: 5))
+    }
+
+    @Test func importantUsageFigureIsPreferredWithPlainFallback() {
+        #expect(DiskSpace.from(importantUsage: 40, available: 3) == DiskSpace(availableBytes: 40))
+        #expect(DiskSpace.from(importantUsage: 0, available: 3) == DiskSpace(availableBytes: 3))
+        #expect(DiskSpace.from(importantUsage: nil, available: 3) == DiskSpace(availableBytes: 3))
+        #expect(DiskSpace.from(importantUsage: nil, available: nil) == nil)
+    }
+
+    @Test func currentReadsFromAMissingFolderViaItsParent() {
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("no-such-\(UUID().uuidString)/deeper")
+        #expect(DiskSpace.current(at: missing) != nil)
+    }
+}
+
+struct DiskPreferenceTests {
+
+    @Test func defaults() {
+        let p = Preferences(testPrefs: [:])
+        #expect(p.diskMinimumFreeGBStage == 15)
+        #expect(p.diskMinimumFreeGBApply == 5)
+        #expect(p.diskLowSpaceNotifyUser)
+        #expect(p.diskLowSpaceNotifyIntervalDays == 3)
+    }
+
+    @Test func valuesAreClamped() {
+        let p = Preferences(testPrefs: ["DiskMinimumFreeGBStage": -1, "DiskMinimumFreeGBApply": 5000,
+                                        "DiskLowSpaceNotifyIntervalDays": 0])
+        #expect(p.diskMinimumFreeGBStage == 0)
+        #expect(p.diskMinimumFreeGBApply == 1000)
+        #expect(p.diskLowSpaceNotifyIntervalDays == 1)
+    }
+}
+
+struct DiskPauseTests {
+
+    private let low = DiskSpace(availableBytes: 8_000_000_000)
+
+    @Test func lowSpacePausesDownloadsButNotInstallsAboveTheApplyFloor() {
+        #expect(DiskPause.evaluate(disk: low, stageFloorGB: 15, applyFloorGB: 5,
+                                   hasUpdatesToDownload: true, hasUpdatesToInstall: true)
+                == DiskPause(downloadsPaused: true, installsPaused: false, availableBytes: 8_000_000_000))
+    }
+
+    @Test func nothingWaitingOrUnreadableMeansNoNotice() {
+        #expect(DiskPause.evaluate(disk: low, stageFloorGB: 15, applyFloorGB: 5,
+                                   hasUpdatesToDownload: false, hasUpdatesToInstall: true) == nil)
+        #expect(DiskPause.evaluate(disk: nil, stageFloorGB: 15, applyFloorGB: 5,
+                                   hasUpdatesToDownload: true, hasUpdatesToInstall: true) == nil)
+    }
+
+    @Test func belowBothFloorsPausesBoth() {
+        let pause = DiskPause.evaluate(disk: DiskSpace(availableBytes: 1_000_000_000), stageFloorGB: 15,
+                                       applyFloorGB: 5, hasUpdatesToDownload: true, hasUpdatesToInstall: true)
+        #expect(pause?.downloadsPaused == true && pause?.installsPaused == true)
+    }
+}
+
 struct PowerPauseTests {
 
     private let all = Set(GatedPhase.allCases)

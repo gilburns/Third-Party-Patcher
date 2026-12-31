@@ -328,20 +328,31 @@ nonisolated enum RollbackStore {
         guard capBytes > 0, total > capBytes else { return [] }
 
         let unheld = manifests.filter { $0.value.hold == nil }.sorted { $0.key < $1.key }
-        let downloadable = unheld.compactMap { label, m -> (String, RollbackEntry)? in
-            guard let e = m.currentEntry, latestVersions[label] == e.version else { return nil }
-            return (label, e)
-        }.sorted { $0.1.sizeBytes > $1.1.sizeBytes }
         let previous = unheld.compactMap { label, m in m.previousEntry.map { (label, $0) } }
             .sorted { $0.1.capturedDate < $1.1.capturedDate }
+            .map { Eviction(label: $0.0, version: $0.1.version, bytes: $0.1.sizeBytes) }
 
         var plan: [Eviction] = []
-        for (label, e) in downloadable + previous {
+        for e in redownloadable(manifests: manifests, latestVersions: latestVersions) + previous {
             guard total > capBytes else { break }
-            plan.append(Eviction(label: label, version: e.version, bytes: e.sizeBytes))
-            total -= e.sizeBytes
+            plan.append(e)
+            total -= e.bytes
         }
         return plan
+    }
+
+    /// Kept installers that can be downloaded again: unheld labels' current entries whose
+    /// version is the vendor's latest (`latestVersions`, label → appNewVersion), largest
+    /// first. Deleting one leaves the label rollback-ready. Also what goes first when the
+    /// disk is nearly full.
+    static func redownloadable(manifests: [String: RollbackManifest],
+                               latestVersions: [String: String]) -> [Eviction] {
+        manifests.filter { $0.value.hold == nil }.sorted { $0.key < $1.key }
+            .compactMap { label, m -> Eviction? in
+                guard let e = m.currentEntry, latestVersions[label] == e.version else { return nil }
+                return Eviction(label: label, version: e.version, bytes: e.sizeBytes)
+            }
+            .sorted { $0.bytes > $1.bytes }
     }
 
     /// Deletes one entry's installer for the size cap. The slot pointers stay, so the

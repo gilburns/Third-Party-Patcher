@@ -49,6 +49,10 @@ struct SchedulerState: Codable {
     // Cleared on an unmetered network, or after the MeteredMaxBlockedDays override runs.
     var meteredBlockedSince: Date?
 
+    // Low disk space: when the user was last notified that it is holding updates back.
+    // Cleared once space is back above both floors, so the next shortage notifies at once.
+    var lowDiskNotifiedDate: Date?
+
     // Webhook report tracking
     var lastWebhookReportDate: Date?
 

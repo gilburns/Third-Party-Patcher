@@ -247,6 +247,10 @@ During a profile replacement, the system updates payloads with the same 'Payload
 					<string>MeteredAllowedPhases</string>
 					<string>MeteredIncludeLowDataMode</string>
 					<string>MeteredMaxBlockedDays</string>
+					<string>DiskMinimumFreeGBStage</string>
+					<string>DiskMinimumFreeGBApply</string>
+					<string>DiskLowSpaceNotifyUser</string>
+					<string>DiskLowSpaceNotifyIntervalDays</string>
 				</array>
 				<key>UI</key>
 				<array>
@@ -1195,6 +1199,88 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<string>integer</string>
 			<key>pfm_value_placeholder</key>
 			<string>30</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_default</key>
+			<integer>15</integer>
+			<key>pfm_description</key>
+			<string>Minimum free space, in GB, on the startup volume for updates to be downloaded. Below it, downloads wait, and a download run already under way stops before its next item. Purgeable space macOS frees on demand counts as free, as in Storage settings. Kept rollback installers that can be downloaded again are deleted first to make room. Deadlines do not override this. '0' turns the check off. Download failures while the disk is nearly full are not counted toward 'StageDownloadFailThreshold'.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Preference-Keys#disk-space</string>
+			<key>pfm_name</key>
+			<string>DiskMinimumFreeGBStage</string>
+			<key>pfm_range_max</key>
+			<integer>1000</integer>
+			<key>pfm_range_min</key>
+			<integer>0</integer>
+			<key>pfm_title</key>
+			<string>Disk Minimum Free GB (Stage)</string>
+			<key>pfm_type</key>
+			<string>integer</string>
+			<key>pfm_value_placeholder</key>
+			<string>15</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_default</key>
+			<integer>5</integer>
+			<key>pfm_description</key>
+			<string>Minimum free space, in GB, on the startup volume for downloaded updates to be installed. Lower than the stage floor, since installing needs no download space and frees the downloaded file. Deadlines do not override this. '0' turns the check off. Install failures while the disk is nearly full are not counted toward 'ApplyFailThreshold'.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Preference-Keys#disk-space</string>
+			<key>pfm_name</key>
+			<string>DiskMinimumFreeGBApply</string>
+			<key>pfm_range_max</key>
+			<integer>1000</integer>
+			<key>pfm_range_min</key>
+			<integer>0</integer>
+			<key>pfm_title</key>
+			<string>Disk Minimum Free GB (Apply)</string>
+			<key>pfm_type</key>
+			<string>integer</string>
+			<key>pfm_value_placeholder</key>
+			<string>5</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_default</key>
+			<true/>
+			<key>pfm_description</key>
+			<string>When enabled, the user gets a notification when low disk space is holding updates back, at most once every 'DiskLowSpaceNotifyIntervalDays'. Clicking it opens Storage settings. The PatcherMenu notice and the log entry appear either way.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Preference-Keys#disk-space</string>
+			<key>pfm_name</key>
+			<string>DiskLowSpaceNotifyUser</string>
+			<key>pfm_title</key>
+			<string>Notify User About Low Disk Space</string>
+			<key>pfm_type</key>
+			<string>boolean</string>
+		</dict>
+		<dict>
+			<key>pfm_app_min</key>
+			<string>2.0.0</string>
+			<key>pfm_default</key>
+			<integer>3</integer>
+			<key>pfm_description</key>
+			<string>Days between low-disk-space notifications while space stays low. The clock resets once space is back above both floors.</string>
+			<key>pfm_documentation_url</key>
+			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Preference-Keys#disk-space</string>
+			<key>pfm_name</key>
+			<string>DiskLowSpaceNotifyIntervalDays</string>
+			<key>pfm_range_max</key>
+			<integer>90</integer>
+			<key>pfm_range_min</key>
+			<integer>1</integer>
+			<key>pfm_title</key>
+			<string>Low Disk Space Notification Interval (Days)</string>
+			<key>pfm_type</key>
+			<string>integer</string>
+			<key>pfm_value_placeholder</key>
+			<string>3</string>
 		</dict>
 		<dict>
 			<key>pfm_app_min</key>

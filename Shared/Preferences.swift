@@ -677,6 +677,38 @@ struct Preferences {
         min(365, max(0, prefs["MeteredMaxBlockedDays"] as? Int ?? 30))
     }
 
+    // MARK: - Disk space
+
+    /// Minimum free space (GB, decimal) on the startup volume for stage to download.
+    /// Below it, downloads wait; a stage run already under way stops before its next
+    /// download. Deadlines don't override it. 0 turns the check off. Clamped to 0–1000.
+    /// Defaults to 15: a zip is downloaded and then extracted, so staging needs room
+    /// for about twice the download.
+    var diskMinimumFreeGBStage: Int {
+        min(1000, max(0, prefs["DiskMinimumFreeGBStage"] as? Int ?? 15))
+    }
+
+    /// Minimum free space (GB, decimal) for apply to install already-staged updates.
+    /// Lower than the stage floor: installing needs no download space, and it frees the
+    /// staged file. Deadlines don't override it. 0 turns the check off. Clamped to
+    /// 0–1000. Defaults to 5.
+    var diskMinimumFreeGBApply: Int {
+        min(1000, max(0, prefs["DiskMinimumFreeGBApply"] as? Int ?? 5))
+    }
+
+    /// When true, the user gets a notification when low disk space holds updates back,
+    /// at most once every `diskLowSpaceNotifyIntervalDays`. PatcherMenu's notice and the
+    /// log are shown either way. Defaults to true.
+    var diskLowSpaceNotifyUser: Bool {
+        prefs["DiskLowSpaceNotifyUser"] as? Bool ?? true
+    }
+
+    /// Days between low-disk-space notifications while space stays low. The clock resets
+    /// once space is back above both floors. Clamped to 1–90. Defaults to 3.
+    var diskLowSpaceNotifyIntervalDays: Int {
+        min(90, max(1, prefs["DiskLowSpaceNotifyIntervalDays"] as? Int ?? 3))
+    }
+
     // MARK: - Aggressive patch-day deferral
 
     /// When true, deferral options are progressively capped on patch day (monthly mode)

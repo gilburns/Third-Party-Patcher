@@ -327,6 +327,16 @@ struct RollbackSeedAndCapTests {
         #expect(plan.first?.version == "2.0")
     }
 
+    @Test func redownloadableListsOnlyUnheldLatestCurrentsLargestFirst() {
+        let ms = ["a": manifest([("1.0", 100, 0), ("2.0", 300, 1)]),
+                  "b": manifest([("1.0", 100, 0), ("2.0", 500, 1)]),
+                  "c": manifest([("1.0", 100, 0), ("2.0", 900, 1)]),               // latest is newer
+                  "d": manifest([("1.0", 100, 0), ("2.0", 700, 1)], held: true)]   // held
+        let list = RollbackStore.redownloadable(manifests: ms,
+                                                latestVersions: ["a": "2.0", "b": "2.0", "c": "3.0", "d": "2.0"])
+        #expect(list.map { "\($0.label) \($0.version)" } == ["b 2.0", "a 2.0"])
+    }
+
     @Test func thenPreviousVersionsOldestFirst() {
         let ms = ["a": manifest([("1.0", 400, 50), ("2.0", 400, 60)]),
                   "b": manifest([("1.0", 400, 10), ("2.0", 400, 70)])]

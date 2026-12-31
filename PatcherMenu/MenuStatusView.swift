@@ -37,6 +37,8 @@ struct MenuStatusView: View {
             VStack(alignment: .leading, spacing: 12) {
                 if let pause = vm.powerPause {
                     PowerPauseNotice(pause: pause)
+                } else if let pause = vm.diskPause {
+                    DiskPauseNotice(pause: pause)
                 } else if let pause = vm.meteredPause {
                     MeteredPauseNotice(pause: pause)
                 }
@@ -508,18 +510,48 @@ struct MenuStatusView: View {
         }
     }
 
-    /// Title for the paused-updates notices, whether power or a metered network is the cause.
+    // MARK: - Paused by low disk space
+
+    /// Explains that the scheduler is holding back downloads and/or installs because the
+    /// disk is nearly full (DiskMinimumFreeGBStage / DiskMinimumFreeGBApply), with a button
+    /// to the Storage pane of System Settings.
+    private struct DiskPauseNotice: View {
+        let pause: DiskPause
+
+        var body: some View {
+            PauseNoticeBox(symbolName: "internaldrive", title: title, detail: detail,
+                           action: (Text("Open Storage Settings",
+                                         comment: "Menu notice button: opens the Storage pane of System Settings, where the user can free up disk space."),
+                                    openStorageSettings))
+        }
+
+        private var title: Text {
+            MenuStatusView.pauseNoticeTitle(downloads: pause.downloadsPaused, installs: pause.installsPaused)
+        }
+
+        private var detail: Text {
+            Text("This Mac is low on storage (\(pause.availableBytes.formatted(.byteCount(style: .decimal))) available). Free up space to continue.",
+                 comment: "Menu notice detail. %@ = the free disk space, already formatted such as “8.2 GB”.")
+        }
+
+        private func openStorageSettings() {
+            guard let url = URL(string: "x-apple.systempreferences:com.apple.settings.Storage") else { return }
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Title for the paused-updates notices, whether power, disk space or a metered network is the cause.
     private static func pauseNoticeTitle(downloads: Bool, installs: Bool) -> Text {
         switch (downloads, installs) {
         case (true, true):
             return Text("Downloads and installs paused",
-                        comment: "Menu notice title: updates are neither downloaded nor installed for now — the Mac is on battery, its battery is low, or it is on a metered network such as a personal hotspot.")
+                        comment: "Menu notice title: updates are neither downloaded nor installed for now — the Mac is on battery, its battery is low, its disk is nearly full, or it is on a metered network such as a personal hotspot.")
         case (false, true):
             return Text("Installs paused",
-                        comment: "Menu notice title: downloaded updates are not installed for now — the Mac is on battery, its battery is low, or it is on a metered network such as a personal hotspot.")
+                        comment: "Menu notice title: downloaded updates are not installed for now — the Mac is on battery, its battery is low, its disk is nearly full, or it is on a metered network such as a personal hotspot.")
         default:
             return Text("Downloads paused",
-                        comment: "Menu notice title: updates are not downloaded for now — the Mac is on battery, its battery is low, or it is on a metered network such as a personal hotspot.")
+                        comment: "Menu notice title: updates are not downloaded for now — the Mac is on battery, its battery is low, its disk is nearly full, or it is on a metered network such as a personal hotspot.")
         }
     }
 
@@ -528,6 +560,8 @@ struct MenuStatusView: View {
         let symbolName: String
         let title: Text
         let detail: Text
+        /// A button under the detail text, for a notice the user can act on from here.
+        var action: (label: Text, perform: () -> Void)? = nil
 
         var body: some View {
             HStack(alignment: .top, spacing: 8) {
@@ -543,13 +577,20 @@ struct MenuStatusView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let action {
+                        Button(action: action.perform) { action.label }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                            .padding(.top, 2)
+                    }
                 }
                 Spacer(minLength: 0)
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityElement(children: .combine)
+            // Keep a button reachable on its own; otherwise read the notice as one element.
+            .accessibilityElement(children: action == nil ? .combine : .contain)
         }
     }
 

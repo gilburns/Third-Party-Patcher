@@ -186,6 +186,10 @@ indirect enum DialogText: Codable, Equatable {
     case appCopyRemovedTitle(app: String)
     /// "Your organization removed an extra copy of Zoom. Another copy is still on this Mac."
     case appCopyWasRemoved(app: String)
+    /// "Not Enough Storage for Updates"
+    case lowDiskSpaceTitle
+    /// "Updates are paused because this Mac is low on storage (8.2 GB available)…"
+    case lowDiskSpaceBody(availableBytes: Int64)
     /// "Zoom 6.1, Slack 4.4, and Firefox".
     case appList([String])
 
@@ -540,6 +544,14 @@ indirect enum DialogText: Codable, Equatable {
         case .appsUpdatedTitle(let count):
             return String(localized: "\(count) Apps Updated", table: "Dialogs", bundle: b,
                           comment: "Notification title summarizing several updates")
+        case .lowDiskSpaceTitle:
+            return String(localized: "Not Enough Storage for Updates", table: "Dialogs", bundle: b,
+                          comment: "Notification title: updates are paused because the Mac's disk is nearly full")
+        case .lowDiskSpaceBody(let availableBytes):
+            let available = availableBytes.formatted(.byteCount(style: .decimal))
+            return String(localized: "Updates are paused because this Mac is low on storage (\(available) available). Free up space to continue. Click to open Storage settings.",
+                          table: "Dialogs", bundle: b,
+                          comment: "Notification body: the space left on the disk, already formatted such as “8.2 GB”. Clicking the notification opens the Storage pane of System Settings.")
         case .appList(let names):
             return names.formatted(.list(type: .and))
         }
