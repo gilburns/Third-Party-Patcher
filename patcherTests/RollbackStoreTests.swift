@@ -377,6 +377,34 @@ struct RollbackSeedAndCapTests {
         #expect(m.rollbackTarget(installedVersion: "2.0") == nil)      // not rollback-ready any more
     }
 
+    @Test func reclaimSpaceDeletesRedownloadableCurrentsAndSparesTheRest() throws {
+        let fm = FileManager.default
+        let spared = "test-\(UUID().uuidString)"
+        let free = "test-\(UUID().uuidString)"
+        defer { try? RollbackStore.purge(label: spared); try? RollbackStore.purge(label: free) }
+        for label in [spared, free] {
+            for v in ["1.0", "2.0"] {
+                let dir = AppConstants.patcherCacheFolderURL.appendingPathComponent(label)
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                let file = dir.appendingPathComponent("App.dmg")
+                try Data(v.utf8).write(to: file)
+                try RollbackStore.capture(label: label, installer: file, version: v, type: "dmg",
+                                          teamID: "ABCDE12345", source: .applied)
+            }
+        }
+        let latest = [spared: "2.0", free: "2.0"]
+        let result = RollbackStore.reclaimSpace(disk: DiskSpace(availableBytes: 0), sparing: [spared],
+                                                latestVersion: { latest[$0] }, while: { _ in true })
+        #expect(result.reclaimed.map { "\($0.eviction.label) \($0.eviction.version)" } == ["\(free) 2.0"])
+        #expect(result.reclaimed.allSatisfy { $0.error == nil })
+        #expect(RollbackStore.manifest(for: free)?.currentEntry == nil)
+        #expect(RollbackStore.manifest(for: spared)?.currentEntry != nil)
+
+        let none = RollbackStore.reclaimSpace(disk: DiskSpace(availableBytes: 0), sparing: [],
+                                              latestVersion: { latest[$0] }, while: { _ in false })
+        #expect(none.reclaimed.isEmpty)
+    }
+
     @Test func seedFailureCreatesAManifestWithNoEntries() throws {
         let label = "test-\(UUID().uuidString)"
         defer { try? RollbackStore.purge(label: label) }

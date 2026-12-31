@@ -343,7 +343,8 @@ final class PatcherMenuViewModel: ObservableObject {
             hasUpdatesToInstall: hasPendingPatches && installDue,
             held: diskHeld,
             pendingDownloads: Set(detectedPatches.map(\.id)),
-            pendingInstalls: installDue ? Set(stagedPatches.map(\.id)) : []
+            pendingInstalls: installDue ? Set(stagedPatches.map(\.id)) : [],
+            pendingRollbacks: Set(preferences.rollbackHoldConfigured)
         )
     }
 
@@ -352,6 +353,7 @@ final class PatcherMenuViewModel: ObservableObject {
         labels.map { label in
             detectedPatches.first { $0.id == label }?.displayName
                 ?? stagedPatches.first { $0.id == label }?.displayName
+                ?? (discoveredPlist(for: label)?["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 ?? label
         }
     }

@@ -144,8 +144,25 @@ nonisolated struct DiskHeldItems: Codable, Equatable {
     var stage: [String: Item] = [:]
     /// Staged updates not installed, by label.
     var apply: [String: Item] = [:]
+    /// RollbackHold labels whose kept installer won't fit to install, by label. Written
+    /// by the rollback pass, which ignores the apply floor but not the space an install needs.
+    var rollback: [String: Item] = [:]
 
-    var isEmpty: Bool { stage.isEmpty && apply.isEmpty }
+    var isEmpty: Bool { stage.isEmpty && apply.isEmpty && rollback.isEmpty }
+
+    init(stage: [String: Item] = [:], apply: [String: Item] = [:], rollback: [String: Item] = [:]) {
+        self.stage = stage
+        self.apply = apply
+        self.rollback = rollback
+    }
+
+    /// Any missing section reads as empty.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stage    = try c.decodeIfPresent([String: Item].self, forKey: .stage) ?? [:]
+        apply    = try c.decodeIfPresent([String: Item].self, forKey: .apply) ?? [:]
+        rollback = try c.decodeIfPresent([String: Item].self, forKey: .rollback) ?? [:]
+    }
 
     static var url: URL {
         AppConstants.patcherConfigFolderURL.appendingPathComponent("disk_held.json")
@@ -190,6 +207,11 @@ nonisolated struct DiskHeldItems: Codable, Equatable {
     func stillHeldForApply(disk: DiskSpace) -> [String] {
         Self.stillHeld(apply, disk: disk, reserveBytes: DiskSpace.applyReserveBytes)
     }
+
+    /// Rollback-held labels that still don't fit.
+    func stillHeldForRollback(disk: DiskSpace) -> [String] {
+        Self.stillHeld(rollback, disk: disk, reserveBytes: DiskSpace.applyReserveBytes)
+    }
 }
 
 // MARK: - Menu notice
@@ -209,7 +231,8 @@ nonisolated struct DiskPause: Equatable {
     static func evaluate(disk: DiskSpace?, stageFloorGB: Int, applyFloorGB: Int,
                          hasUpdatesToDownload: Bool, hasUpdatesToInstall: Bool,
                          held: DiskHeldItems = DiskHeldItems(),
-                         pendingDownloads: Set<String> = [], pendingInstalls: Set<String> = []) -> DiskPause? {
+                         pendingDownloads: Set<String> = [], pendingInstalls: Set<String> = [],
+                         pendingRollbacks: Set<String> = []) -> DiskPause? {
         guard let disk else { return nil }
         let downloads = hasUpdatesToDownload
             && disk.blocks(.stage, stageFloorGB: stageFloorGB, applyFloorGB: applyFloorGB)
@@ -223,6 +246,8 @@ nonisolated struct DiskPause: Equatable {
         if !installs {
             heldLabels += held.stillHeldForApply(disk: disk).filter(pendingInstalls.contains)
         }
+        // A rollback ignores the apply floor, so it's listed even when installs are paused.
+        heldLabels += held.stillHeldForRollback(disk: disk).filter(pendingRollbacks.contains)
         guard downloads || installs || !heldLabels.isEmpty else { return nil }
         return DiskPause(downloadsPaused: downloads, installsPaused: installs,
                          availableBytes: disk.availableBytes,

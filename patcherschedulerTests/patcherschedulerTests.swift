@@ -930,7 +930,7 @@ struct DiskSpaceTests {
     }
 }
 
-struct DiskPerItemTests {
+@Suite(.serialized) struct DiskPerItemTests {
 
     private let gb: Int64 = 1_000_000_000
     private func item(_ needGB: Int64) -> DiskHeldItems.Item { DiskHeldItems.Item(needBytes: needGB * gb, date: Date()) }
@@ -978,6 +978,27 @@ struct DiskPerItemTests {
                                        held: held, pendingDownloads: ["xcode"])
         #expect(pause?.downloadsPaused == true)
         #expect(pause?.heldLabels == [])
+    }
+
+    @Test func heldRollbacksAreListedEvenWhenTheApplyFloorPausesInstalls() {
+        let held = DiskHeldItems(rollback: ["slack": item(6), "notHeldAnyMore": item(6)])
+        let pause = DiskPause.evaluate(disk: DiskSpace(availableBytes: 4 * gb), stageFloorGB: 15, applyFloorGB: 5,
+                                       hasUpdatesToDownload: false, hasUpdatesToInstall: true,
+                                       held: held, pendingInstalls: ["slack"], pendingRollbacks: ["slack"])
+        #expect(pause?.installsPaused == true)
+        #expect(pause?.heldLabels == ["slack"])
+        #expect(held.stillHeldForRollback(disk: DiskSpace(availableBytes: 10 * gb)) == [])
+    }
+
+    @Test func aFileWithoutTheRollbackSectionStillLoads() throws {
+        try FileManager.default.createDirectory(at: DiskHeldItems.url.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data(#"{"stage":{"xcode":{"needBytes":12,"date":"2026-12-31T00:00:00Z"}}}"#.utf8)
+            .write(to: DiskHeldItems.url)
+        let held = DiskHeldItems.load()
+        #expect(held.stage["xcode"]?.needBytes == 12)
+        #expect(held.apply.isEmpty && held.rollback.isEmpty)
+        try DiskHeldItems().save()
     }
 
     @Test func heldItemsRoundTripAndAnEmptyListRemovesTheFile() throws {

@@ -1228,7 +1228,7 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<key>pfm_default</key>
 			<integer>5</integer>
 			<key>pfm_description</key>
-			<string>Minimum free space, in GB, on the startup volume for downloaded updates to be installed. Lower than the stage floor, since installing needs no download space and frees the downloaded file. It is also the space a single download must leave free: an update whose download and unpacking would take free space below it is skipped on its own, and smaller updates still download. Deadlines do not override this. '0' turns the check off. Install failures while the disk is nearly full are not counted toward 'ApplyFailThreshold'.</string>
+			<string>Minimum free space, in GB, on the startup volume for downloaded updates to be installed. Lower than the stage floor, since installing needs no download space and frees the downloaded file. It is also the space a single download must leave free: an update whose download and unpacking would take free space below it is skipped on its own, and smaller updates still download. Deadlines do not override this. '0' turns the check off. Install failures while the disk is nearly full are not counted toward 'ApplyFailThreshold'. A rollback (RollbackHold) does not wait for this floor; it waits only when the install itself would leave less than 2 GB free.</string>
 			<key>pfm_documentation_url</key>
 			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Preference-Keys#disk-space</string>
 			<key>pfm_name</key>

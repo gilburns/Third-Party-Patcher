@@ -355,6 +355,42 @@ nonisolated enum RollbackStore {
             .sorted { $0.bytes > $1.bytes }
     }
 
+    /// What `reclaimSpace` deleted, or failed to delete.
+    struct Reclaimed {
+        let eviction: Eviction
+        let error: Error?
+    }
+
+    /// Deletes the redownloadable kept installers of labels not in `sparing`, largest
+    /// first, while `needsSpace` holds for the space available. `latestVersion` gives a
+    /// label's appNewVersion. Returns the space afterwards and what was deleted; the
+    /// caller logs it.
+    static func reclaimSpace(disk: DiskSpace, sparing: Set<String>,
+                             latestVersion: (String) -> String?,
+                             while needsSpace: (DiskSpace) -> Bool) -> (disk: DiskSpace, reclaimed: [Reclaimed]) {
+        guard needsSpace(disk) else { return (disk, []) }
+        var manifests: [String: RollbackManifest] = [:]
+        var latest: [String: String] = [:]
+        for label in labels() where !sparing.contains(label) {
+            guard let m = manifest(for: label) else { continue }
+            manifests[label] = m
+            if let v = latestVersion(label), !v.isEmpty { latest[label] = v }
+        }
+        var disk = disk
+        var reclaimed: [Reclaimed] = []
+        for e in redownloadable(manifests: manifests, latestVersions: latest) {
+            guard needsSpace(disk) else { break }
+            do {
+                try evict(label: e.label, version: e.version)
+                reclaimed.append(Reclaimed(eviction: e, error: nil))
+            } catch {
+                reclaimed.append(Reclaimed(eviction: e, error: error))
+            }
+            disk = DiskSpace.current() ?? disk
+        }
+        return (disk, reclaimed)
+    }
+
     /// Deletes one entry's installer for the size cap. The slot pointers stay, so the
     /// rollback target rules still see the version; the entry is just no longer kept.
     static func evict(label: String, version: String) throws {
