@@ -38,7 +38,7 @@ struct MenuStatusView: View {
                 if let pause = vm.powerPause {
                     PowerPauseNotice(pause: pause)
                 } else if let pause = vm.diskPause {
-                    DiskPauseNotice(pause: pause)
+                    DiskPauseNotice(pause: pause, heldApps: vm.displayNames(forLabels: pause.heldLabels))
                 } else if let pause = vm.meteredPause {
                     MeteredPauseNotice(pause: pause)
                 }
@@ -517,6 +517,8 @@ struct MenuStatusView: View {
     /// to the Storage pane of System Settings.
     private struct DiskPauseNotice: View {
         let pause: DiskPause
+        /// Names of the apps held back on their own, when the floors don't pause everything.
+        let heldApps: [String]
 
         var body: some View {
             PauseNoticeBox(symbolName: "internaldrive", title: title, detail: detail,
@@ -526,11 +528,19 @@ struct MenuStatusView: View {
         }
 
         private var title: Text {
-            MenuStatusView.pauseNoticeTitle(downloads: pause.downloadsPaused, installs: pause.installsPaused)
+            if !pause.downloadsPaused && !pause.installsPaused {
+                return Text("Some updates paused",
+                            comment: "Menu notice title: a few updates are too big for the disk space left; the rest still download and install.")
+            }
+            return MenuStatusView.pauseNoticeTitle(downloads: pause.downloadsPaused, installs: pause.installsPaused)
         }
 
         private var detail: Text {
-            Text("This Mac is low on storage (\(pause.availableBytes.formatted(.byteCount(style: .decimal))) available). Free up space to continue.",
+            if !pause.downloadsPaused && !pause.installsPaused, !heldApps.isEmpty {
+                return Text("There isn't enough storage to update \(heldApps.formatted(.list(type: .and))) (\(pause.availableBytes.formatted(.byteCount(style: .decimal))) available). Free up space to continue.",
+                            comment: "Menu notice detail. First %@ = the apps whose updates don't fit, such as “Xcode and Photoshop”; second %@ = the free disk space, such as “8.2 GB”.")
+            }
+            return Text("This Mac is low on storage (\(pause.availableBytes.formatted(.byteCount(style: .decimal))) available). Free up space to continue.",
                  comment: "Menu notice detail. %@ = the free disk space, already formatted such as “8.2 GB”.")
         }
 

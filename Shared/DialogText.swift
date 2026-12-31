@@ -190,6 +190,8 @@ indirect enum DialogText: Codable, Equatable {
     case lowDiskSpaceTitle
     /// "Updates are paused because this Mac is low on storage (8.2 GB available)…"
     case lowDiskSpaceBody(availableBytes: Int64)
+    /// "There isn't enough storage to update Xcode (8.2 GB available)…"
+    case lowDiskSpaceAppsBody(apps: [String], availableBytes: Int64)
     /// "Zoom 6.1, Slack 4.4, and Firefox".
     case appList([String])
 
@@ -552,6 +554,12 @@ indirect enum DialogText: Codable, Equatable {
             return String(localized: "Updates are paused because this Mac is low on storage (\(available) available). Free up space to continue. Click to open Storage settings.",
                           table: "Dialogs", bundle: b,
                           comment: "Notification body: the space left on the disk, already formatted such as “8.2 GB”. Clicking the notification opens the Storage pane of System Settings.")
+        case .lowDiskSpaceAppsBody(let apps, let availableBytes):
+            let names = apps.formatted(.list(type: .and))
+            let available = availableBytes.formatted(.byteCount(style: .decimal))
+            return String(localized: "There isn't enough storage to update \(names) (\(available) available). Free up space to continue. Click to open Storage settings.",
+                          table: "Dialogs", bundle: b,
+                          comment: "Notification body: the apps whose updates don't fit (a list such as “Xcode and Photoshop”), then the space left, already formatted such as “8.2 GB”. Clicking the notification opens the Storage pane of System Settings.")
         case .appList(let names):
             return names.formatted(.list(type: .and))
         }
@@ -572,6 +580,8 @@ enum SkipReason: String, Codable, Equatable {
     case inUseByAnotherUser
     /// Not a result: the item waits while the blocking prompt asks the user.
     case waitingForUser
+    /// The update needs more disk space than is free; it installs once there is room.
+    case lowDiskSpace
 
     var text: String {
         let b = Bundle.dialogStrings
@@ -603,6 +613,9 @@ enum SkipReason: String, Codable, Equatable {
         case .waitingForUser:
             return String(localized: "Waiting for user…", table: "Dialogs", bundle: b,
                           comment: "Apply window row: paused while a prompt asks the user to quit the app")
+        case .lowDiskSpace:
+            return String(localized: "Not enough storage", table: "Dialogs", bundle: b,
+                          comment: "Apply window row: skipped, the Mac's disk doesn't have room to install this update")
         }
     }
 }

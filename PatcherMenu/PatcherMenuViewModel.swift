@@ -33,6 +33,8 @@ final class PatcherMenuViewModel: ObservableObject {
     @Published var powerStatus = PowerStatus.current()
     /// Read on each refresh (every minute and on file changes); nil when it can't be read.
     @Published var diskSpace = DiskSpace.current()
+    /// Updates patcher held back on their own because they don't fit in the space left.
+    @Published var diskHeld = DiskHeldItems.load()
     @Published var networkCost = NetworkCost.unknown
 
     // MARK: - Data models (local read-only copies)
@@ -338,8 +340,20 @@ final class PatcherMenuViewModel: ObservableObject {
             stageFloorGB: preferences.diskMinimumFreeGBStage,
             applyFloorGB: preferences.diskMinimumFreeGBApply,
             hasUpdatesToDownload: hasDetectedUpdates,
-            hasUpdatesToInstall: hasPendingPatches && installDue
+            hasUpdatesToInstall: hasPendingPatches && installDue,
+            held: diskHeld,
+            pendingDownloads: Set(detectedPatches.map(\.id)),
+            pendingInstalls: installDue ? Set(stagedPatches.map(\.id)) : []
         )
+    }
+
+    /// Display names of the apps a disk pause names, in its order.
+    func displayNames(forLabels labels: [String]) -> [String] {
+        labels.map { label in
+            detectedPatches.first { $0.id == label }?.displayName
+                ?? stagedPatches.first { $0.id == label }?.displayName
+                ?? label
+        }
     }
 
     /// Downloads or installs the scheduler is holding back because the Mac is on a metered
@@ -409,6 +423,7 @@ final class PatcherMenuViewModel: ObservableObject {
         hasDiscoveredApps = discoveredAppsExist()
         powerStatus = PowerStatus.current()
         diskSpace = DiskSpace.current()
+        diskHeld = DiskHeldItems.load()
         lastRefreshed = Date()
         isLoading = false
     }

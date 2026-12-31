@@ -2224,6 +2224,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
         var failedCount = 0
         var currentItemIndex = 0
         var blockedSkipOccurred = false
+        var diskHeldApply: [String: DiskHeldItems.Item] = [:]
         var quietInstalled: [(item: ApplyItem, version: String)] = []
 
         for labelDirURL in labelDirs {
@@ -2361,6 +2362,21 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
 
                 resolvedTargets = targets
                 resolvedToDelete = toDelete
+            }
+
+            // Too big to install in the space left: skip just this one before anyone is
+            // asked to quit the app. Not a failure; the staged file is kept, and the label
+            // waits in disk_held.json until it fits.
+            if let stagedBytes = (try? fileManager.attributesOfItem(atPath: stagedFileURL.path)[.size] as? NSNumber)?.int64Value,
+               let disk = DiskSpace.current() {
+                let need = DiskSpace.applyNeed(stagedBytes: stagedBytes)
+                if !disk.fits(needBytes: need, reserveBytes: DiskSpace.applyReserveBytes) {
+                    Logger.log("💾 \(label) — skipping, needs about \(formattedBytes(need)) to install (\(disk.summary))")
+                    if !rollbackMode { diskHeldApply[label] = DiskHeldItems.Item(needBytes: need, date: Date()) }
+                    dialog?.setSkipped(item: dialogItem, reason: .lowDiskSpace)
+                    skippedCount += 1
+                    continue
+                }
             }
 
             // Determine blocking processes:
@@ -2686,6 +2702,20 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                     applyBrokenVersions[label] = appNewVersion
                     applyFailedAttempts.removeValue(forKey: label)
                 }
+            }
+        }
+
+        // Items too big to install in the space left. A full run replaces the list; a
+        // run for one label updates only that label. Rollback runs leave it alone.
+        if !rollbackMode {
+            var held = DiskHeldItems.load()
+            if let labelFilter {
+                held.apply[labelFilter] = diskHeldApply[labelFilter]
+            } else {
+                held.apply = diskHeldApply
+            }
+            do { try held.save() } catch {
+                Logger.log("⚠️ Could not save the items held back for disk space: \(error.localizedDescription)")
             }
         }
 
@@ -3947,6 +3977,7 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
     Logger.log("📋 Preferences source: \(prefs.source)")
     let failThreshold = prefs.stageDownloadFailThreshold
     let stageFloorGB = prefs.diskMinimumFreeGBStage
+    let applyFloorGB = prefs.diskMinimumFreeGBApply
     let bandwidthLimit: String? = bypassBandwidthLimit ? nil : prefs.downloadBandwidthLimit
     if bypassBandwidthLimit {
         Logger.log("⚡ Bandwidth limit bypassed (stageOnDemand)")
@@ -4015,6 +4046,8 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
         var versionMismatchThrottledCount = 0
         var unknownCheckedUpToDateCount = 0
         var failedCount = 0
+        var diskHeldCount = 0
+        var diskHeldStage: [String: DiskHeldItems.Item] = [:]
 
         // Pre-count items that will actually be downloaded, for progress reporting.
         let stageTotal: Int = onDownloadStart != nil ? countStageableUpdates() : 0
@@ -4182,9 +4215,26 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
                 continue
             }
 
-            var fileName = resolveDownloadFilename(from: downloadURL, label: label, type: type)
+            let resolved = resolveDownloadFilenameAndSize(from: downloadURL, label: label, type: type)
+            var fileName = resolved.fileName
             Logger.log("   File: \(fileName)")
             var destinationURL = labelCacheURL.appendingPathComponent(fileName)
+
+            // Too big for the space left: skip just this one, so smaller updates still
+            // download. The download plus its unpacking must leave the apply floor free.
+            // Not a failure; the label waits in disk_held.json until it fits.
+            if let size = resolved.contentLength, let disk = DiskSpace.current() {
+                let need = DiskSpace.stageNeed(downloadBytes: size, type: type)
+                let reserve = DiskSpace.stageReserveBytes(applyFloorGB: applyFloorGB)
+                Logger.log("   Size: \(formattedBytes(size)) (needs about \(formattedBytes(need)) to stage; \(disk.summary))")
+                if !disk.fits(needBytes: need, reserveBytes: reserve) {
+                    Logger.log("💾 Skipping \(label) — needs about \(formattedBytes(need)) and would leave less than \(formattedBytes(reserve)) free. It downloads once there is room.")
+                    diskHeldStage[label] = DiskHeldItems.Item(needBytes: need, date: Date())
+                    diskHeldCount += 1
+                    onDownloadComplete?(stagingCount, stageTotal)
+                    continue
+                }
+            }
 
             var curlOptions = plist["curlOptions"] as? String
             if let curlOptions, !curlOptions.isEmpty {
@@ -4378,6 +4428,18 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
             }
         }
 
+        // Items too big for the space left. A full run replaces the list; a run for one
+        // label updates only that label.
+        var held = DiskHeldItems.load()
+        if let labelFilter {
+            held.stage[labelFilter] = diskHeldStage[labelFilter]
+        } else {
+            held.stage = diskHeldStage
+        }
+        do { try held.save() } catch {
+            Logger.log("⚠️ Could not save the items held back for disk space: \(error.localizedDescription)")
+        }
+
         // Carried-over broken labels plus this run's, each recorded with its label file.
         let updatedStageState = StageBrokenState(brokenLabels: stageBrokenAutoSkip.union(newlyStageBrokenLabels),
                                                  failedAttempts: stageFailedAttempts)
@@ -4386,7 +4448,7 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
         let stageEnd = Date()
         let duration = stageEnd.timeIntervalSince(stageStart)
         Logger.log("--------------------------------------------------")
-        Logger.log("✅ Staging complete — \(stagedCount) staged, \(alreadyStagedCount) already staged, \(skippedCount) skipped, \(brokenSkippedCount) broken-skipped, \(unknownIgnoredCount) unknown-ignored, \(unknownThrottledCount) unknown-throttled, \(versionMismatchThrottledCount) mismatch-throttled, \(unknownCheckedUpToDateCount) checked-up-to-date, \(failedCount) failed, \(String(format: "%.2f", duration))s")
+        Logger.log("✅ Staging complete — \(stagedCount) staged, \(alreadyStagedCount) already staged, \(skippedCount) skipped, \(brokenSkippedCount) broken-skipped, \(unknownIgnoredCount) unknown-ignored, \(unknownThrottledCount) unknown-throttled, \(versionMismatchThrottledCount) mismatch-throttled, \(unknownCheckedUpToDateCount) checked-up-to-date, \(diskHeldCount) held for disk space, \(failedCount) failed, \(String(format: "%.2f", duration))s")
 
         updateConfigJSON([
             "lastStageStart": iso.string(from: stageStart),
@@ -4679,6 +4741,19 @@ private func shellSplit(_ string: String) -> [String] {
 /// Resolves the best filename for a download.
 /// Priority: Content-Disposition header → URL last path component (if extension matches) → label.extension
 private func resolveDownloadFilename(from url: URL, label: String, type: String) -> String {
+    resolveDownloadFilenameAndSize(from: url, label: label, type: type).fileName
+}
+
+/// `resolveDownloadFilename`, plus the download's size from the same HEAD request's
+/// Content-Length, when the server sends one.
+private func resolveDownloadFilenameAndSize(from url: URL, label: String,
+                                            type: String) -> (fileName: String, contentLength: Int64?) {
+    let head = headResponseInfo(url: url)
+    return (downloadFilename(from: url, label: label, type: type, disposition: head.filename),
+            head.contentLength)
+}
+
+private func downloadFilename(from url: URL, label: String, type: String, disposition: String?) -> String {
     let expectedExtension: String
     switch type {
     case "dmg", "pkgInDmg":
@@ -4694,7 +4769,7 @@ private func resolveDownloadFilename(from url: URL, label: String, type: String)
     }
 
     // 1. Ask the server
-    if let name = filenameFromContentDisposition(url: url), !name.isEmpty {
+    if let name = disposition, !name.isEmpty {
         Logger.log("   Filename from Content-Disposition: \(name)")
         return name
     }
@@ -4710,24 +4785,29 @@ private func resolveDownloadFilename(from url: URL, label: String, type: String)
     return "\(label).\(expectedExtension)"
 }
 
-/// Issues a HEAD request and returns the filename from the Content-Disposition header, if present.
-private func filenameFromContentDisposition(url: URL) -> String? {
+/// Issues a HEAD request (following redirects) and returns the filename from the
+/// Content-Disposition header and the size from Content-Length, each when present.
+private func headResponseInfo(url: URL) -> (filename: String?, contentLength: Int64?) {
     var request = URLRequest(url: httpsUpgraded(url), timeoutInterval: 15)
     request.httpMethod = "HEAD"
 
     let semaphore = DispatchSemaphore(value: 0)
     var filename: String? = nil
+    var contentLength: Int64? = nil
 
     httpsOnlySession.dataTask(with: request) { _, response, _ in
         defer { semaphore.signal() }
         guard let http = response as? HTTPURLResponse,
-              (200...299).contains(http.statusCode),
-              let disposition = http.value(forHTTPHeaderField: "Content-Disposition") else { return }
-        filename = parseContentDispositionFilename(disposition)
+              (200...299).contains(http.statusCode) else { return }
+        if let disposition = http.value(forHTTPHeaderField: "Content-Disposition") {
+            filename = parseContentDispositionFilename(disposition)
+        }
+        // -1 when the server doesn't say. A tiny figure is a redirect page or similar.
+        if http.expectedContentLength > 1_000_000 { contentLength = http.expectedContentLength }
     }.resume()
 
     semaphore.wait()
-    return filename
+    return (filename, contentLength)
 }
 
 /// Parses a Content-Disposition header value and returns the filename.

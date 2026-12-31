@@ -79,7 +79,8 @@ struct PatcherScheduler {
         // is withdrawn and its clock reset, so the next shortage notifies at once.
         if state.lowDiskNotifiedDate != nil, let disk = DiskSpace.current(),
            !disk.isBelow(floorGB: prefs.diskMinimumFreeGBStage),
-           !disk.isBelow(floorGB: prefs.diskMinimumFreeGBApply) {
+           !disk.isBelow(floorGB: prefs.diskMinimumFreeGBApply),
+           diskHeldWaiting(disk: disk).isEmpty {
             state.lowDiskNotifiedDate = nil
             UserNotificationQueue.enqueue(.withdraw(replaceID: Self.lowDiskNotificationID))
             Logger.log("💾 Disk space is back above the floors (\(disk.summary)) — low-space notice cleared.")
@@ -424,6 +425,18 @@ struct PatcherScheduler {
             dirty = true
         }
 
+        // ── Items held back for disk space ────────────────────────────────────
+        // Stage and apply skip single updates too big for the space left while the
+        // floors still allow the rest. Tell the user which apps are waiting.
+        if let disk = DiskSpace.current() {
+            let waiting = diskHeldWaiting(disk: disk)
+            if !waiting.isEmpty {
+                let notifiedBefore = state.lowDiskNotifiedDate
+                notifyLowDisk(disk, apps: waiting.map(displayName(for:)), state: &state, now: now)
+                if state.lowDiskNotifiedDate != notifiedBefore { dirty = true }
+            }
+        }
+
         // ── Post-apply command ────────────────────────────────────────────────
         // After both apply passes, so a quiet pass and the dialog pass share one run.
         // Also sends a run held back by the minimum interval on an earlier cycle.
@@ -508,7 +521,7 @@ struct PatcherScheduler {
         else { return false }
         Logger.log("💾 \(phaseName) skipped — \(reason). Will retry next cycle.")
 
-        let waiting = phase == .stage ? hasUnstagedPendingUpdates() : !stagedLabels().isEmpty
+        let waiting = phase == .stage ? !unstagedPendingLabels().isEmpty : !stagedLabels().isEmpty
         if waiting { notifyLowDisk(disk, state: &state, now: now) }
         return true
     }
@@ -546,14 +559,37 @@ struct PatcherScheduler {
 
     /// Tells the user low disk space is holding updates back, at most once every
     /// DiskLowSpaceNotifyIntervalDays, when DiskLowSpaceNotifyUser allows it.
-    private func notifyLowDisk(_ disk: DiskSpace, state: inout SchedulerState, now: Date) {
+    /// Labels patcher held back on their own for disk space that are still waiting and
+    /// still too big for the space available.
+    private func diskHeldWaiting(disk: DiskSpace) -> [String] {
+        let held = DiskHeldItems.load()
+        guard !held.isEmpty else { return [] }
+        let downloads = held.stillHeldForStage(disk: disk, applyFloorGB: prefs.diskMinimumFreeGBApply)
+            .filter(unstagedPendingLabels().contains)
+        let installs = held.stillHeldForApply(disk: disk).filter(stagedLabels().contains)
+        return Array(Set(downloads + installs)).sorted()
+    }
+
+    /// The app's name from its discovered plist, or the label.
+    private func displayName(for label: String) -> String {
+        let url = AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(label).plist")
+        guard let data = try? Data(contentsOf: url),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let name = plist["name"] as? String, !name.isEmpty else { return label }
+        return name
+    }
+
+    /// `apps` names the updates held back on their own; empty when a floor holds back
+    /// everything.
+    private func notifyLowDisk(_ disk: DiskSpace, apps: [String] = [], state: inout SchedulerState, now: Date) {
         guard prefs.diskLowSpaceNotifyUser else { return }
         let interval = TimeInterval(prefs.diskLowSpaceNotifyIntervalDays) * 86_400
         if let last = state.lowDiskNotifiedDate, now.timeIntervalSince(last) < interval { return }
         UserNotificationQueue.enqueue(PatcherNotificationEvent(
             kind:      .lowDiskSpace,
             title:     .lowDiskSpaceTitle,
-            body:      .lowDiskSpaceBody(availableBytes: disk.availableBytes),
+            body:      apps.isEmpty ? .lowDiskSpaceBody(availableBytes: disk.availableBytes)
+                                    : .lowDiskSpaceAppsBody(apps: apps, availableBytes: disk.availableBytes),
             threadID:  Self.lowDiskNotificationID,
             replaceID: Self.lowDiskNotificationID,
             lifetime:  interval
@@ -1314,27 +1350,37 @@ struct PatcherScheduler {
     /// Returns true when a discovered item needs updating (updateStatus == "updateRequired")
     /// but has no staged file waiting in Cache/ yet — i.e. apply would have to skip it today.
     /// Used to decide whether to run a catch-up stage pass ahead of, or immediately before, apply.
+    /// Items too big to download in the space left (disk_held.json) don't count: staging
+    /// again would only skip them, so they don't trigger a catch-up stage every cycle.
     private func hasUnstagedPendingUpdates() -> Bool {
-        let fm = FileManager.default
+        var unstaged = unstagedPendingLabels()
+        if !unstaged.isEmpty, let disk = DiskSpace.current() {
+            unstaged.subtract(DiskHeldItems.load()
+                .stillHeldForStage(disk: disk, applyFloorGB: prefs.diskMinimumFreeGBApply))
+        }
+        return !unstaged.isEmpty
+    }
 
-        let stagedLabels = Set(StagedCache.labelDirectories()
-            .filter { StagedCache.stagedFile(in: $0) != nil }
-            .map(\.lastPathComponent))
+    /// Discovered labels that need updating (updateStatus == "updateRequired") but have no
+    /// staged file in Cache/ yet.
+    private func unstagedPendingLabels() -> Set<String> {
+        let fm = FileManager.default
+        let staged = stagedLabels()
 
         guard let plists = try? fm.contentsOfDirectory(
             at: AppConstants.patcherDiscoveredFolderURL, includingPropertiesForKeys: nil
-        ) else { return false }
+        ) else { return [] }
 
-        return plists.contains { url in
-            guard url.pathExtension == "plist" else { return false }
+        return Set(plists.compactMap { url -> String? in
+            guard url.pathExtension == "plist" else { return nil }
             let label = url.deletingPathExtension().lastPathComponent
-            guard !stagedLabels.contains(label),
+            guard !staged.contains(label),
                   let data = try? Data(contentsOf: url),
                   let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                  let status = dict["updateStatus"] as? String
-            else { return false }
-            return status == "updateRequired"
-        }
+                  dict["updateStatus"] as? String == "updateRequired"
+            else { return nil }
+            return label
+        })
     }
 
 
