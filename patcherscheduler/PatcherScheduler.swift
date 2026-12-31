@@ -73,11 +73,29 @@ struct PatcherScheduler {
         }
         var meteredOverridden = Set<GatedPhase>()
 
-        /// True (and logs why) when battery or metered-network policy forbids running
-        /// `phase` this cycle. Call only when the phase is otherwise due, so idle cycles
+        // ── Disk space ────────────────────────────────────────────────────────
+        // Each gated phase reads the space fresh (a stage run can fill the disk before
+        // apply). Here, once space is back above both floors, the low-space notification
+        // is withdrawn and its clock reset, so the next shortage notifies at once.
+        if state.lowDiskNotifiedDate != nil, let disk = DiskSpace.current(),
+           !disk.isBelow(floorGB: prefs.diskMinimumFreeGBStage),
+           !disk.isBelow(floorGB: prefs.diskMinimumFreeGBApply) {
+            state.lowDiskNotifiedDate = nil
+            UserNotificationQueue.enqueue(.withdraw(replaceID: Self.lowDiskNotificationID))
+            Logger.log("💾 Disk space is back above the floors (\(disk.summary)) — low-space notice cleared.")
+            dirty = true
+        }
+
+        /// True (and logs why) when battery, disk-space or metered-network policy forbids
+        /// running `phase` this cycle. Call only when the phase is otherwise due, so idle cycles
         /// don't log and the metered clock only starts when something is actually held back.
         func blocked(_ phase: GatedPhase, _ phaseName: String) -> Bool {
             if blockedByBattery(phase, phaseName: phaseName) { return true }
+            // Before the metered check, so a disk-blocked phase doesn't start the metered clock.
+            let notifiedBefore = state.lowDiskNotifiedDate
+            let diskBlocked = blockedByDisk(phase, phaseName: phaseName, state: &state, now: now)
+            if state.lowDiskNotifiedDate != notifiedBefore { dirty = true }
+            if diskBlocked { return true }
             let hadClock = state.meteredBlockedSince != nil
             let decision = MeteredGate.decide(
                 phase: phase, metered: onMetered, allowed: prefs.meteredAllowedPhases,
@@ -299,7 +317,8 @@ struct PatcherScheduler {
                 Logger.log("⏸️ Apply: every pending app is deferred by the user — waiting.")
             } else if blocked(.apply, "Apply") {
                 // Logged by blocked(). No deferral is recorded and deadlines don't override
-                // it — apply runs on the first cycle the power state and network allow.
+                // it — apply runs on the first cycle the power state, network and disk
+                // space allow.
             } else if prefs.focusCheckEnabled && !applySchedule.focusDeadlineReached && !applySchedule.hardDeadlineReached,
                let blocker = FocusDetector.activeBlocker(ignoredProcesses: prefs.focusIgnoredProcesses) {
                 let focusMins = prefs.deferralTimerFocus
@@ -463,6 +482,84 @@ struct PatcherScheduler {
         ) else { return false }
         Logger.log("🔋 \(phaseName) skipped — \(reason). Will retry next cycle.")
         return true
+    }
+
+
+    // MARK: - Disk space
+
+    /// Notification Center identifier for the low-disk-space notification, so a repeat
+    /// replaces the last one and recovery can withdraw it.
+    static let lowDiskNotificationID = "lowDiskSpace"
+
+    /// True (and logs why) when low disk space forbids running `phase`, per
+    /// DiskMinimumFreeGBStage / DiskMinimumFreeGBApply. Before blocking, deletes kept
+    /// rollback installers that can be downloaded again, until the floor is met. Deadlines
+    /// don't override it: an install with no room would only fail. Notifies the user when
+    /// something is actually waiting. Call only when the phase is otherwise due.
+    private func blockedByDisk(_ phase: GatedPhase, phaseName: String,
+                               state: inout SchedulerState, now: Date) -> Bool {
+        let stageFloor = prefs.diskMinimumFreeGBStage
+        let applyFloor = prefs.diskMinimumFreeGBApply
+        guard let floor = DiskSpace.floor(for: phase, stageFloorGB: stageFloor, applyFloorGB: applyFloor),
+              var disk = DiskSpace.current(), disk.isBelow(floorGB: floor.gigabytes) else { return false }
+
+        disk = reclaimRollbackSpace(floorGB: floor.gigabytes, disk: disk)
+        guard let reason = disk.blockReason(for: phase, stageFloorGB: stageFloor, applyFloorGB: applyFloor)
+        else { return false }
+        Logger.log("💾 \(phaseName) skipped — \(reason). Will retry next cycle.")
+
+        let waiting = phase == .stage ? hasUnstagedPendingUpdates() : !stagedLabels().isEmpty
+        if waiting { notifyLowDisk(disk, state: &state, now: now) }
+        return true
+    }
+
+    /// Deletes kept rollback installers that can be downloaded again, largest first,
+    /// until `floorGB` is met or none are left. Returns the space available afterwards.
+    private func reclaimRollbackSpace(floorGB: Int, disk: DiskSpace) -> DiskSpace {
+        var manifests: [String: RollbackManifest] = [:]
+        var latest: [String: String] = [:]
+        let holdList = Set(prefs.rollbackHoldConfigured)
+        for label in RollbackStore.labels() where !holdList.contains(label) {
+            guard let m = RollbackStore.manifest(for: label) else { continue }
+            manifests[label] = m
+            let plistURL = AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(label).plist")
+            if let data = try? Data(contentsOf: plistURL),
+               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+               let v = plist["appNewVersion"] as? String, !v.isEmpty {
+                latest[label] = v
+            }
+        }
+        var disk = disk
+        for e in RollbackStore.redownloadable(manifests: manifests, latestVersions: latest) {
+            guard disk.isBelow(floorGB: floorGB) else { break }
+            do {
+                try RollbackStore.evict(label: e.label, version: e.version)
+                let size = ByteCountFormatter.string(fromByteCount: e.bytes, countStyle: .file)
+                Logger.log("💾 Low disk space — deleted the kept \(e.label) v\(e.version) rollback installer (\(size)); it can be downloaded again.")
+            } catch {
+                Logger.log("⚠️ Low disk space — could not delete the kept \(e.label) v\(e.version) installer: \(error.localizedDescription)")
+            }
+            disk = DiskSpace.current() ?? disk
+        }
+        return disk
+    }
+
+    /// Tells the user low disk space is holding updates back, at most once every
+    /// DiskLowSpaceNotifyIntervalDays, when DiskLowSpaceNotifyUser allows it.
+    private func notifyLowDisk(_ disk: DiskSpace, state: inout SchedulerState, now: Date) {
+        guard prefs.diskLowSpaceNotifyUser else { return }
+        let interval = TimeInterval(prefs.diskLowSpaceNotifyIntervalDays) * 86_400
+        if let last = state.lowDiskNotifiedDate, now.timeIntervalSince(last) < interval { return }
+        UserNotificationQueue.enqueue(PatcherNotificationEvent(
+            kind:      .lowDiskSpace,
+            title:     .lowDiskSpaceTitle,
+            body:      .lowDiskSpaceBody(availableBytes: disk.availableBytes),
+            threadID:  Self.lowDiskNotificationID,
+            replaceID: Self.lowDiskNotificationID,
+            lifetime:  interval
+        ))
+        state.lowDiskNotifiedDate = now
+        Logger.log("💾 Notified the user that low disk space is holding updates back (\(disk.summary)).")
     }
 
 

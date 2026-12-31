@@ -20,6 +20,7 @@ struct StatusReporter {
     let now:   Date
     let power: PowerStatus
     let network: NetworkCost
+    let disk: DiskSpace?
 
     init() {
         self.state   = SchedulerState.load()
@@ -27,6 +28,7 @@ struct StatusReporter {
         self.now     = Date()
         self.power   = PowerStatus.current()
         self.network = NetworkCost.current()
+        self.disk    = DiskSpace.current()
     }
 
     // MARK: - Entry
@@ -147,6 +149,7 @@ struct StatusReporter {
         }
         print(" \(powerLine())")
         print(" \(networkLine())")
+        print(" \(diskLine())")
         if let rollback = rollbackLine() {
             print(" \(rollback)")
         }
@@ -272,6 +275,19 @@ struct StatusReporter {
         }
         out["network"] = nd
 
+        // Disk space and which phases it currently blocks
+        var dd: [String: Any] = [
+            "minimumFreeGBStage": prefs.diskMinimumFreeGBStage,
+            "minimumFreeGBApply": prefs.diskMinimumFreeGBApply,
+            "notifyUser":         prefs.diskLowSpaceNotifyUser,
+            "blockedPhases":      diskBlockedPhases().map(\.rawValue)
+        ]
+        if let disk { dd["availableBytes"] = disk.availableBytes }
+        if let notified = state.lowDiskNotifiedDate {
+            dd["userNotified"] = ISO8601DateFormatter().string(from: notified)
+        }
+        out["disk"] = dd
+
         // Rollback store totals (RollbackLabels / RollbackHold)
         out["rollback"] = prefs.rollbackStatusReport().totalsObject()
 
@@ -344,6 +360,22 @@ struct StatusReporter {
         let blocked = batteryBlockedPhases()
         guard !blocked.isEmpty else { return "Power: \(power.summary)" }
         return "Power: \(power.summary) — blocked on battery: \(blocked.map(\.rawValue).joined(separator: ", "))"
+    }
+
+    /// Phases the space available would block, in phase order.
+    private func diskBlockedPhases() -> [GatedPhase] {
+        guard let disk else { return [] }
+        return GatedPhase.allCases.filter {
+            disk.blocks($0, stageFloorGB: prefs.diskMinimumFreeGBStage, applyFloorGB: prefs.diskMinimumFreeGBApply)
+        }
+    }
+
+    /// e.g. "Disk: 8.2 GB available — blocked on low space: stage"
+    private func diskLine() -> String {
+        guard let disk else { return "Disk: free space unknown" }
+        let blocked = diskBlockedPhases()
+        guard !blocked.isEmpty else { return "Disk: \(disk.summary)" }
+        return "Disk: \(disk.summary) — blocked on low space: \(blocked.map(\.rawValue).joined(separator: ", "))"
     }
 
     private var isMetered: Bool {

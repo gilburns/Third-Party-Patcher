@@ -28,6 +28,8 @@ struct PatcherNotificationEvent: Codable {
         case blockingPrompt    // actionable: Quit & Update, or dismiss to skip
         /// An app on RemovalLabels was removed.
         case appRemoved
+        /// Low disk space is holding downloads or installs back. A click opens Storage settings.
+        case lowDiskSpace
         /// Removes the delivered notification identified by `replaceID`.
         case withdraw
     }

@@ -405,6 +405,14 @@
       "comment": "Notification title: a duplicate copy of the app was removed; another copy is still on the Mac",
       "extractionState": "manual"
     },
+    "Not Enough Storage for Updates": {
+      "comment": "Notification title: updates are paused because the Mac's disk is nearly full",
+      "extractionState": "manual"
+    },
+    "Updates are paused because this Mac is low on storage (%@ available). Free up space to continue. Click to open Storage settings.": {
+      "comment": "Notification body: the space left on the disk, already formatted such as “8.2 GB”. Clicking the notification opens the Storage pane of System Settings.",
+      "extractionState": "manual"
+    },
     "Extracting…": {
       "comment": "Install step: unpacking the downloaded archive",
       "extractionState": "manual"

@@ -2671,6 +2671,12 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                     applyFailedAttempts.removeValue(forKey: label)
                     continue
                 }
+                // Out of space: not the update's fault, so it isn't counted toward the
+                // threshold that deletes the staged file and abandons the version.
+                if let disk = DiskSpace.current(), disk.explainsFailure(floorGB: prefs.diskMinimumFreeGBApply) {
+                    Logger.log("💾 The disk is nearly full (\(disk.summary)) — not counted as an apply failure for \(label)")
+                    continue
+                }
                 let attempts = (applyFailedAttempts[label] ?? 0) + 1
                 applyFailedAttempts[label] = attempts
                 Logger.log("   Apply failure count for \(label): \(attempts)/\(applyFailThreshold)")
@@ -3314,6 +3320,7 @@ private func keepForRollbackOrDelete(stagedFileURL: URL, label: String, type: St
                                      version: String, plist: [String: Any], prefs: Preferences) {
     defer { try? FileManager.default.removeItem(at: stagedFileURL) }   // no-op once moved
     guard prefs.isRollbackEnrolled(label) else { return }
+    if rollbackLowOnSpace("not keeping the \(label) v\(version) installer", prefs: prefs) { return }
     if let problem = RollbackStore.eligibilityProblem(type: type,
                                                       cliInstaller: plist["CLIInstaller"] as? String,
                                                       updateTool: plist["updateTool"] as? String) {
@@ -3336,6 +3343,16 @@ private func keepForRollbackOrDelete(stagedFileURL: URL, label: String, type: St
         Logger.log("⚠️ Rollback: could not keep the \(label) v\(version) installer: \(error.localizedDescription)")
     }
     enforceRollbackCap(prefs: prefs)
+}
+
+/// True (and logs why) when the disk is too full to keep rollback installers: below
+/// DiskMinimumFreeGBStage. Updates still install; they just leave nothing new to roll
+/// back to. `what` finishes "Rollback: …", e.g. "not keeping the zoom v6.1 installer".
+private func rollbackLowOnSpace(_ what: String, prefs: Preferences) -> Bool {
+    let floor = prefs.diskMinimumFreeGBStage
+    guard let disk = DiskSpace.current(), disk.isBelow(floorGB: floor) else { return false }
+    Logger.log("💾 Rollback: \(what) — \(disk.summary), below DiskMinimumFreeGBStage (\(floor) GB)")
+    return true
 }
 
 /// Deletes a label's rollback store, logging what happened. `reason` finishes the sentence
@@ -3403,6 +3420,8 @@ func enforceRollbackCap(prefs: Preferences) {
 /// after enrolment leaves a version to roll back to. Kept only when the download's Team
 /// ID verifies and its version is the installed version.
 private func seedRollbackStore(prefs: Preferences, bandwidthLimit: String?) {
+    if !prefs.rollbackLabelsConfigured.isEmpty,
+       rollbackLowOnSpace("not seeding", prefs: prefs) { return }
     let capBytes = Int64(prefs.rollbackMaxCacheMB) * 1_048_576
     let fm = FileManager.default
     let plists = ((try? fm.contentsOfDirectory(at: AppConstants.patcherDiscoveredFolderURL, includingPropertiesForKeys: nil)) ?? [])
@@ -3548,6 +3567,8 @@ private func archiveOutgoingBundleForRollback(label: String, plist: [String: Any
         Logger.log("↩️ Rollback: not archiving \(appPath) — its Team ID is not \(teamID)")
         return
     }
+
+    if rollbackLowOnSpace("not archiving the outgoing \(label) v\(version)", prefs: prefs) { return }
 
     let workDir = AppConstants.patcherTempFolderURL.appendingPathComponent("rollback-bundle-\(UUID().uuidString)")
     defer { try? fm.removeItem(at: workDir) }
@@ -3925,6 +3946,7 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
     let prefs = Preferences()
     Logger.log("📋 Preferences source: \(prefs.source)")
     let failThreshold = prefs.stageDownloadFailThreshold
+    let stageFloorGB = prefs.diskMinimumFreeGBStage
     let bandwidthLimit: String? = bypassBandwidthLimit ? nil : prefs.downloadBandwidthLimit
     if bypassBandwidthLimit {
         Logger.log("⚡ Bandwidth limit bypassed (stageOnDemand)")
@@ -4128,6 +4150,15 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
                 continue
             }
 
+            // Low disk space: stop before this download. Nothing left counts as a failure;
+            // a later stage run picks up where this one stopped.
+            if let disk = DiskSpace.current(),
+               let reason = disk.blockReason(for: .stage, stageFloorGB: stageFloorGB, applyFloorGB: 0) {
+                Logger.log("--------------------------------------------------")
+                Logger.log("💾 Stage stopped before \(label) — \(reason). The remaining downloads wait for free space.")
+                break
+            }
+
             Logger.log("--------------------------------------------------")
             Logger.log("⬇️ Staging: \(label) v\(appNewVersion) (\(type))")
             Logger.log("   URL: \(downloadURLString)")
@@ -4213,6 +4244,13 @@ func downloadAndStageUpdates(bypassBandwidthLimit: Bool = false,
                 }
                 Logger.log("❌ \(reason) for \(label)")
                 failedCount += 1
+                // Out of space: not the label's fault, so it isn't counted, and the
+                // downloads after it would fail the same way.
+                if let disk = DiskSpace.current(), disk.explainsFailure(floorGB: stageFloorGB) {
+                    try? fileManager.removeItem(at: destinationURL)
+                    Logger.log("💾 The disk is nearly full (\(disk.summary)) — not counted as a failure for \(label). Stage stopped; the remaining downloads wait for free space.")
+                    break
+                }
                 let attempts = (stageFailedAttempts[label] ?? 0) + 1
                 stageFailedAttempts[label] = attempts
                 Logger.log("   Failure count for \(label): \(attempts)/\(failThreshold)")

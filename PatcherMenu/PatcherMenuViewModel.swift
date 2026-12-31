@@ -31,6 +31,8 @@ final class PatcherMenuViewModel: ObservableObject {
     /// Labels whose update-now request is on its way to the scheduler.
     @Published private var requestedLabels: Set<String> = []
     @Published var powerStatus = PowerStatus.current()
+    /// Read on each refresh (every minute and on file changes); nil when it can't be read.
+    @Published var diskSpace = DiskSpace.current()
     @Published var networkCost = NetworkCost.unknown
 
     // MARK: - Data models (local read-only copies)
@@ -325,11 +327,26 @@ final class PatcherMenuViewModel: ObservableObject {
         )
     }
 
+    /// Downloads or installs the scheduler is holding back because the disk is nearly full
+    /// (DiskMinimumFreeGBStage / DiskMinimumFreeGBApply), or nil when nothing is waiting.
+    /// Shown only when the power state isn't already pausing updates.
+    var diskPause: DiskPause? {
+        guard powerPause == nil else { return nil }
+        let installDue = !preferences.monthlyPatchingCadenceEnabled || deadlineReference != nil
+        return DiskPause.evaluate(
+            disk: diskSpace,
+            stageFloorGB: preferences.diskMinimumFreeGBStage,
+            applyFloorGB: preferences.diskMinimumFreeGBApply,
+            hasUpdatesToDownload: hasDetectedUpdates,
+            hasUpdatesToInstall: hasPendingPatches && installDue
+        )
+    }
+
     /// Downloads or installs the scheduler is holding back because the Mac is on a metered
     /// network (MeteredAllowedPhases), or nil when nothing is waiting. Shown only when the
-    /// power state isn't already pausing updates, which takes priority.
+    /// power state or disk space isn't already pausing updates, which take priority.
     var meteredPause: MeteredPause? {
-        guard powerPause == nil else { return nil }
+        guard powerPause == nil, diskPause == nil else { return nil }
         let installDue = !preferences.monthlyPatchingCadenceEnabled || deadlineReference != nil
         return MeteredPause.evaluate(
             network: networkCost,
@@ -391,6 +408,7 @@ final class PatcherMenuViewModel: ObservableObject {
         heldApps = loadHeldApps()
         hasDiscoveredApps = discoveredAppsExist()
         powerStatus = PowerStatus.current()
+        diskSpace = DiskSpace.current()
         lastRefreshed = Date()
         isLoading = false
     }

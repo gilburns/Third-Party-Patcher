@@ -155,12 +155,23 @@ final class NotifierAppDelegate: NSObject, NSApplicationDelegate, UNUserNotifica
         Task { @MainActor in
             self.resetIdleTimer()
             if actionIdentifier == UNNotificationDefaultActionIdentifier,
+               kind == PatcherNotificationEvent.Kind.lowDiskSpace.rawValue {
+                self.openStorageSettings()
+            } else if actionIdentifier == UNNotificationDefaultActionIdentifier,
                category != PatcherNotificationEvent.blockingPromptCategory {
                 self.openInAvailableSoftware(kind: kind, label: label)
             }
             self.handleResponse(actionIdentifier: actionIdentifier, eventID: eventID,
                                 category: category, completion: completionHandler)
         }
+    }
+
+    /// A click on the low-disk-space notification opens the Storage pane of System Settings,
+    /// where the user can see what is using space and free some up.
+    private func openStorageSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.settings.Storage") else { return }
+        NSWorkspace.shared.open(url)
+        notifierLog.info("Opened Storage settings")
     }
 
     /// A click on a notification's body opens the matching screen in Available Software,

@@ -182,10 +182,10 @@
       "comment" : "Menu notice detail on a new install: the catalog of supported apps is downloading before the first scan."
     },
     "Downloads and installs paused" : {
-      "comment" : "Menu notice title: updates are neither downloaded nor installed for now — the Mac is on battery, its battery is low, or it is on a metered network such as a personal hotspot."
+      "comment" : "Menu notice title: updates are neither downloaded nor installed for now — the Mac is on battery, its battery is low, its disk is nearly full, or it is on a metered network such as a personal hotspot."
     },
     "Downloads paused" : {
-      "comment" : "Menu notice title: updates are not downloaded for now — the Mac is on battery, its battery is low, or it is on a metered network such as a personal hotspot."
+      "comment" : "Menu notice title: updates are not downloaded for now — the Mac is on battery, its battery is low, its disk is nearly full, or it is on a metered network such as a personal hotspot."
     },
     "Focus ignored after: %@ (in %@)" : {
       "comment" : "After this date, Focus / Do Not Disturb no longer postpones update prompts. First %@ = a short date such as “Dec 3”; second = days left, such as “5d”."
@@ -216,7 +216,7 @@
       "comment" : "Tooltip on the spinner that replaces an app's install button in the menu bar window while its update is waiting or installing."
     },
     "Installs paused" : {
-      "comment" : "Menu notice title: downloaded updates are not installed for now — the Mac is on battery, its battery is low, or it is on a metered network such as a personal hotspot."
+      "comment" : "Menu notice title: downloaded updates are not installed for now — the Mac is on battery, its battery is low, its disk is nearly full, or it is on a metered network such as a personal hotspot."
     },
     "Last Activity" : {},
     "Looking for installed apps and checking for updates. This can take a few minutes." : {
@@ -238,6 +238,9 @@
     "No new updates detected — run Check or Scan first" : {},
     "No staged updates — run Download first" : {},
     "Open Available Software…" : {},
+    "Open Storage Settings" : {
+      "comment" : "Menu notice button: opens the Storage pane of System Settings, where the user can free up disk space."
+    },
     "Pending Downloads" : {},
     "Pending Updates" : {},
     "Quit" : {},
@@ -281,6 +284,9 @@
     },
     "They will download automatically, then be ready to install." : {
       "comment" : "Pending Updates: shown under “N updates found” when updates were detected but not downloaded yet."
+    },
+    "This Mac is low on storage (%@ available). Free up space to continue." : {
+      "comment" : "Menu notice detail. %@ = the free disk space, already formatted such as “8.2 GB”."
     },
     "This Mac is on a personal hotspot or cellular connection. Updates will continue on a regular network." : {
       "comment" : "Menu notice detail: updates wait to save mobile data while the Mac is connected through a phone's hotspot."
