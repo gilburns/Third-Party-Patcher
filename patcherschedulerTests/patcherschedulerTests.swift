@@ -930,6 +930,65 @@ struct DiskSpaceTests {
     }
 }
 
+struct DiskPerItemTests {
+
+    private let gb: Int64 = 1_000_000_000
+    private func item(_ needGB: Int64) -> DiskHeldItems.Item { DiskHeldItems.Item(needBytes: needGB * gb, date: Date()) }
+
+    @Test func diskImagesNeedTheDownloadOthersThreeTimes() {
+        #expect(DiskSpace.stageNeed(downloadBytes: gb, type: "dmg") == gb)
+        for type in ["zip", "tbz", "pkg", "pkgInDmg", "pkgInZip", "pkgInDmgInZip", "appInDmgInZip"] {
+            #expect(DiskSpace.stageNeed(downloadBytes: gb, type: type) == 3 * gb)
+        }
+        #expect(DiskSpace.applyNeed(stagedBytes: gb) == 2 * gb)
+    }
+
+    @Test func stageReserveIsTheApplyFloorButNeverUnderTwoGigabytes() {
+        #expect(DiskSpace.stageReserveBytes(applyFloorGB: 5) == 5 * gb)
+        #expect(DiskSpace.stageReserveBytes(applyFloorGB: 0) == 2 * gb)
+    }
+
+    @Test func fitsLeavesTheReserve() {
+        let disk = DiskSpace(availableBytes: 15 * gb)
+        #expect(disk.fits(needBytes: 10 * gb, reserveBytes: 5 * gb))
+        #expect(!disk.fits(needBytes: 12 * gb, reserveBytes: 5 * gb))
+    }
+
+    @Test func onlyItemsThatStillDontFitAreHeld() {
+        let held = DiskHeldItems(stage: ["xcode": item(12), "zoom": item(1)], apply: ["photoshop": item(12)])
+        let disk = DiskSpace(availableBytes: 15 * gb)
+        #expect(held.stillHeldForStage(disk: disk, applyFloorGB: 5) == ["xcode"])
+        #expect(held.stillHeldForApply(disk: disk) == [])
+        #expect(held.stillHeldForApply(disk: DiskSpace(availableBytes: 10 * gb)) == ["photoshop"])
+    }
+
+    @Test func menuNamesHeldItemsThatAreStillWaiting() {
+        let held = DiskHeldItems(stage: ["xcode": item(18), "gone": item(18)])
+        let pause = DiskPause.evaluate(disk: DiskSpace(availableBytes: 20 * gb), stageFloorGB: 15, applyFloorGB: 5,
+                                       hasUpdatesToDownload: true, hasUpdatesToInstall: false,
+                                       held: held, pendingDownloads: ["xcode", "zoom"])
+        #expect(pause == DiskPause(downloadsPaused: false, installsPaused: false,
+                                   availableBytes: 20 * gb, heldLabels: ["xcode"]))
+    }
+
+    @Test func aFloorPauseDoesNotAlsoListHeldDownloads() {
+        let held = DiskHeldItems(stage: ["xcode": item(12)])
+        let pause = DiskPause.evaluate(disk: DiskSpace(availableBytes: 10 * gb), stageFloorGB: 15, applyFloorGB: 5,
+                                       hasUpdatesToDownload: true, hasUpdatesToInstall: false,
+                                       held: held, pendingDownloads: ["xcode"])
+        #expect(pause?.downloadsPaused == true)
+        #expect(pause?.heldLabels == [])
+    }
+
+    @Test func heldItemsRoundTripAndAnEmptyListRemovesTheFile() throws {
+        let held = DiskHeldItems(stage: ["xcode": item(12)])
+        try held.save()
+        #expect(DiskHeldItems.load().stage["xcode"]?.needBytes == 12 * gb)
+        try DiskHeldItems().save()
+        #expect(!FileManager.default.fileExists(atPath: DiskHeldItems.url.path))
+    }
+}
+
 struct DiskPreferenceTests {
 
     @Test func defaults() {

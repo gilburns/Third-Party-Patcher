@@ -413,6 +413,10 @@
       "comment": "Notification body: the space left on the disk, already formatted such as “8.2 GB”. Clicking the notification opens the Storage pane of System Settings.",
       "extractionState": "manual"
     },
+    "There isn't enough storage to update %@ (%@ available). Free up space to continue. Click to open Storage settings.": {
+      "comment": "Notification body: the apps whose updates don't fit (a list such as “Xcode and Photoshop”), then the space left, already formatted such as “8.2 GB”. Clicking the notification opens the Storage pane of System Settings.",
+      "extractionState": "manual"
+    },
     "Extracting…": {
       "comment": "Install step: unpacking the downloaded archive",
       "extractionState": "manual"
@@ -715,6 +719,10 @@
     },
     "Waiting for user…": {
       "comment": "Apply window row: paused while a prompt asks the user to quit the app",
+      "extractionState": "manual"
+    },
+    "Not enough storage": {
+      "comment": "Apply window row: skipped, the Mac's disk doesn't have room to install this update",
       "extractionState": "manual"
     },
     "Website": {

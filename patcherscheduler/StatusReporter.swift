@@ -282,7 +282,12 @@ struct StatusReporter {
             "notifyUser":         prefs.diskLowSpaceNotifyUser,
             "blockedPhases":      diskBlockedPhases().map(\.rawValue)
         ]
-        if let disk { dd["availableBytes"] = disk.availableBytes }
+        if let disk {
+            dd["availableBytes"] = disk.availableBytes
+            let held = DiskHeldItems.load()
+            dd["heldDownloads"] = held.stillHeldForStage(disk: disk, applyFloorGB: prefs.diskMinimumFreeGBApply)
+            dd["heldInstalls"]  = held.stillHeldForApply(disk: disk)
+        }
         if let notified = state.lowDiskNotifiedDate {
             dd["userNotified"] = ISO8601DateFormatter().string(from: notified)
         }
@@ -373,9 +378,18 @@ struct StatusReporter {
     /// e.g. "Disk: 8.2 GB available — blocked on low space: stage"
     private func diskLine() -> String {
         guard let disk else { return "Disk: free space unknown" }
+        var line = "Disk: \(disk.summary)"
         let blocked = diskBlockedPhases()
-        guard !blocked.isEmpty else { return "Disk: \(disk.summary)" }
-        return "Disk: \(disk.summary) — blocked on low space: \(blocked.map(\.rawValue).joined(separator: ", "))"
+        if !blocked.isEmpty {
+            line += " — blocked on low space: \(blocked.map(\.rawValue).joined(separator: ", "))"
+        }
+        let held = DiskHeldItems.load()
+        let items = held.stillHeldForStage(disk: disk, applyFloorGB: prefs.diskMinimumFreeGBApply)
+            + held.stillHeldForApply(disk: disk)
+        if !items.isEmpty {
+            line += " — too big for the space left: \(Array(Set(items)).sorted().joined(separator: ", "))"
+        }
+        return line
     }
 
     private var isMetered: Bool {

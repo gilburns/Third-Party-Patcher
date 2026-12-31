@@ -273,6 +273,9 @@
     "Software History" : {
       "comment" : "Menu item on the Available Software button. Opens that app's Software History pane; use the same translation as its sidebar."
     },
+    "Some updates paused" : {
+      "comment" : "Menu notice title: a few updates are too big for the disk space left; the rest still download and install."
+    },
     "Stage" : {
       "comment" : "Last Activity row: the phase that downloads and verifies updates ahead of installing."
     },
@@ -281,6 +284,9 @@
     },
     "The first check for installed apps and updates will start shortly." : {
       "comment" : "Menu notice detail on a new install: the first scan has not started yet."
+    },
+    "There isn't enough storage to update %@ (%@ available). Free up space to continue." : {
+      "comment" : "Menu notice detail. First %@ = the apps whose updates don't fit, such as “Xcode and Photoshop”; second %@ = the free disk space, such as “8.2 GB”."
     },
     "They will download automatically, then be ready to install." : {
       "comment" : "Pending Updates: shown under “N updates found” when updates were detected but not downloaded yet."

@@ -69,6 +69,36 @@ nonisolated struct DiskSpace: Equatable {
         return "\(summary), below \(floor.key) (\(floor.gigabytes) GB)"
     }
 
+    // MARK: Per-item estimates
+
+    /// Rough space a download of `downloadBytes` needs while it is staged. A disk image
+    /// is mounted to check it, which takes no space. Archives are unzipped and flat
+    /// packages expanded to a temp folder to check the Team ID and version, so for a
+    /// while they take the download plus about twice it again.
+    static func stageNeed(downloadBytes: Int64, type: String) -> Int64 {
+        type == "dmg" ? downloadBytes : downloadBytes * 3
+    }
+
+    /// Rough space installing a staged file of `stagedBytes` needs: the new app or
+    /// package payload is written out, about twice the size of the compressed file.
+    static func applyNeed(stagedBytes: Int64) -> Int64 {
+        stagedBytes * 2
+    }
+
+    /// Space a download must leave free: the apply floor, so the update can still be
+    /// installed, and never less than `outOfSpaceBytes`.
+    static func stageReserveBytes(applyFloorGB: Int) -> Int64 {
+        max(Int64(applyFloorGB) * bytesPerGB, outOfSpaceBytes)
+    }
+
+    /// Space an install must leave free.
+    static let applyReserveBytes: Int64 = outOfSpaceBytes
+
+    /// True when `needBytes` can be used and still leave `reserveBytes` free.
+    func fits(needBytes: Int64, reserveBytes: Int64) -> Bool {
+        availableBytes - needBytes >= reserveBytes
+    }
+
     // MARK: Reading the current state
 
     /// Reads the space available on the volume holding `url` (default: Patcher's data
@@ -96,6 +126,72 @@ nonisolated struct DiskSpace: Equatable {
     }
 }
 
+// MARK: - Items held back for space
+
+/// Updates skipped because they alone need more space than is free, though the floors
+/// allow downloads and installs in general. Written by patcher (root) to
+/// Config/disk_held.json; read by the scheduler (to notify and to tell when space has
+/// come back) and by PatcherMenu (to name the apps in its notice).
+nonisolated struct DiskHeldItems: Codable, Equatable {
+
+    struct Item: Codable, Equatable {
+        /// Estimated bytes the download or install needs.
+        var needBytes: Int64
+        var date: Date
+    }
+
+    /// Updates not downloaded, by label.
+    var stage: [String: Item] = [:]
+    /// Staged updates not installed, by label.
+    var apply: [String: Item] = [:]
+
+    var isEmpty: Bool { stage.isEmpty && apply.isEmpty }
+
+    static var url: URL {
+        AppConstants.patcherConfigFolderURL.appendingPathComponent("disk_held.json")
+    }
+
+    /// The saved items; empty when there's no file or it can't be read.
+    static func load() -> DiskHeldItems {
+        guard let data = try? Data(contentsOf: url) else { return DiskHeldItems() }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode(DiskHeldItems.self, from: data)) ?? DiskHeldItems()
+    }
+
+    /// Saves the items, or deletes the file when there are none. World-readable, so
+    /// PatcherMenu can read it.
+    func save() throws {
+        let fm = FileManager.default
+        if isEmpty {
+            if fm.fileExists(atPath: Self.url.path) { try fm.removeItem(at: Self.url) }
+            return
+        }
+        try fm.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(self).write(to: Self.url, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: Self.url.path)
+    }
+
+    /// Labels in `items` that still don't fit in the space available, sorted.
+    static func stillHeld(_ items: [String: Item], disk: DiskSpace, reserveBytes: Int64) -> [String] {
+        items.filter { !disk.fits(needBytes: $0.value.needBytes, reserveBytes: reserveBytes) }
+            .keys.sorted()
+    }
+
+    /// Stage-held labels that still don't fit, given the apply floor.
+    func stillHeldForStage(disk: DiskSpace, applyFloorGB: Int) -> [String] {
+        Self.stillHeld(stage, disk: disk, reserveBytes: DiskSpace.stageReserveBytes(applyFloorGB: applyFloorGB))
+    }
+
+    /// Apply-held labels that still don't fit.
+    func stillHeldForApply(disk: DiskSpace) -> [String] {
+        Self.stillHeld(apply, disk: disk, reserveBytes: DiskSpace.applyReserveBytes)
+    }
+}
+
 // MARK: - Menu notice
 
 /// What PatcherMenu tells the user when low disk space is holding updates back.
@@ -103,17 +199,33 @@ nonisolated struct DiskPause: Equatable {
     let downloadsPaused: Bool
     let installsPaused: Bool
     let availableBytes: Int64
+    /// Labels held back on their own because they need more space than is free, when
+    /// the floors don't pause everything. Empty when a floor pauses that phase outright.
+    var heldLabels: [String] = []
 
     /// nil when nothing is waiting, or the space available blocks nothing that is.
+    /// `held` names the items patcher held back on their own; only those still waiting
+    /// (`pendingDownloads` / `pendingInstalls`) and still too big for the space count.
     static func evaluate(disk: DiskSpace?, stageFloorGB: Int, applyFloorGB: Int,
-                         hasUpdatesToDownload: Bool, hasUpdatesToInstall: Bool) -> DiskPause? {
+                         hasUpdatesToDownload: Bool, hasUpdatesToInstall: Bool,
+                         held: DiskHeldItems = DiskHeldItems(),
+                         pendingDownloads: Set<String> = [], pendingInstalls: Set<String> = []) -> DiskPause? {
         guard let disk else { return nil }
         let downloads = hasUpdatesToDownload
             && disk.blocks(.stage, stageFloorGB: stageFloorGB, applyFloorGB: applyFloorGB)
         let installs  = hasUpdatesToInstall
             && disk.blocks(.apply, stageFloorGB: stageFloorGB, applyFloorGB: applyFloorGB)
-        guard downloads || installs else { return nil }
+        var heldLabels: [String] = []
+        if !downloads {
+            heldLabels += held.stillHeldForStage(disk: disk, applyFloorGB: applyFloorGB)
+                .filter(pendingDownloads.contains)
+        }
+        if !installs {
+            heldLabels += held.stillHeldForApply(disk: disk).filter(pendingInstalls.contains)
+        }
+        guard downloads || installs || !heldLabels.isEmpty else { return nil }
         return DiskPause(downloadsPaused: downloads, installsPaused: installs,
-                         availableBytes: disk.availableBytes)
+                         availableBytes: disk.availableBytes,
+                         heldLabels: Array(Set(heldLabels)).sorted())
     }
 }
