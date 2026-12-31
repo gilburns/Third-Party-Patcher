@@ -1224,3 +1224,47 @@ struct MeteredPauseTests {
         #expect(pause(hotspot, since: Calendar.current.date(byAdding: .day, value: -31, to: Date())!) == nil)
     }
 }
+
+struct StageCandidatesTests {
+
+    private let fm = FileManager.default
+
+    private func discover(_ label: String, version: String, paths: [String] = ["/Applications/X.app"]) throws {
+        let dir = AppConstants.patcherDiscoveredFolderURL
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let plist: [String: Any] = ["updateStatus": "updateRequired", "appNewVersion": version, "name": label,
+                                    "foundInstalls": paths.map { ["path": $0] }]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: dir.appendingPathComponent("\(label).plist"))
+    }
+
+    private func throttle(_ label: String, atVersion version: String) throws {
+        let dir = AppConstants.patcherCacheFolderURL.appendingPathComponent(label)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let json: [String: Any] = ["lastCheckedUpToDateTimestamp": ISO8601DateFormatter().string(from: Date()),
+                                   "throttledAtAppNewVersion": version]
+        try JSONSerialization.data(withJSONObject: json).write(to: dir.appendingPathComponent("metadata.json"))
+    }
+
+    @Test func leavesOutWhatStageWouldSkip() throws {
+        let id = UUID().uuidString.prefix(8)
+        let plain = "plain-\(id)", staged = "staged-\(id)", throttled = "throttled-\(id)"
+        let newer = "newer-\(id)", home = "home-\(id)"
+        let mine: Set<String> = [plain, staged, throttled, newer, home]
+        defer {
+            for l in mine {
+                try? fm.removeItem(at: AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(l).plist"))
+                try? fm.removeItem(at: AppConstants.patcherCacheFolderURL.appendingPathComponent(l))
+            }
+        }
+        for l in [plain, staged, throttled] { try discover(l, version: "2.0") }
+        try discover(newer, version: "3.0")
+        try discover(home, version: "2.0", paths: ["/Users/someone/Applications/X.app"])
+        try throttle(throttled, atVersion: "2.0")
+        try throttle(newer, atVersion: "2.0")        // a newer version ends the throttle
+
+        let prefs = Preferences(testPrefs: ["IgnoreAppsInHomeFolder": true])
+        let labels = StageCandidates.labels(prefs: prefs, staged: [staged]).intersection(mine)
+        #expect(labels == [plain, newer])
+    }
+}
