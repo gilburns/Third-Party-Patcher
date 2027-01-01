@@ -26,7 +26,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Validate duplicate-labels.json
         run: python3 LabelLists/check_duplicate_labels.py validate
 
@@ -34,7 +34,7 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download tracker data
         run: curl --fail --silent --show-error --location --retry 3 --output label_status.json "$TRACKER_URL"
