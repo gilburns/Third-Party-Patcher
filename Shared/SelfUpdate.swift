@@ -36,6 +36,9 @@ enum SelfUpdateExit: Int32 {
     case upToDate    = 0
     case handedOff   = 10
     case inProgress  = 11
+    /// Skipped: too little disk space to download or install the package. Retried on
+    /// the next check, like any other skip.
+    case lowDiskSpace = 12
     case failed      = 1
 }
 

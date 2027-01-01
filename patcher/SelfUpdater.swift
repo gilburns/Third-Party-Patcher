@@ -59,6 +59,10 @@ func runSelfUpdate(localPkg: String? = nil) -> SelfUpdateExit {
             Logger.log("✅ Self-update: up to date (running \(current), latest \(resolved.version)).")
             return .upToDate
         }
+        if let reason = DiskSpace.current()?.selfUpdateBlockReason(pkgBytes: nil) {
+            Logger.log("💾 Self-update: \(resolved.version) available, but skipping for now — \(reason).")
+            return .lowDiskSpace
+        }
         Logger.log("⬆️ Self-update: \(resolved.version) available (running \(current)) — downloading \(resolved.url.absoluteString)")
         let name = resolved.url.lastPathComponent.hasSuffix(".pkg")
             ? resolved.url.lastPathComponent : "ThirdPartyPatcher-\(resolved.version).pkg"
@@ -92,6 +96,15 @@ func runSelfUpdate(localPkg: String? = nil) -> SelfUpdateExit {
         return localPkg == nil ? .upToDate : .failed
     }
     _ = try? fm.setAttributes(rootOnlyWritable(isDirectory: false), ofItemAtPath: pkgURL.path)
+
+    // ── Room to install ───────────────────────────────────────────────────────
+    // The download (or local copy) is already on disk, so this is the space left for
+    // the installer to write the payload. The package is deleted on the way out.
+    let pkgBytes = (try? fm.attributesOfItem(atPath: pkgURL.path)[.size] as? NSNumber)?.int64Value
+    if let pkgBytes, let reason = DiskSpace.current()?.selfUpdateBlockReason(pkgBytes: pkgBytes) {
+        Logger.log("💾 Self-update: not installing \(pkgVersion) for now — \(reason).")
+        return .lowDiskSpace
+    }
 
     // ── Hand off ──────────────────────────────────────────────────────────────
     guard handOff(pkgURL: pkgURL, from: current, to: pkgVersion) else { return .failed }

@@ -954,6 +954,20 @@ struct DiskSpaceTests {
         #expect(!disk.fits(needBytes: 12 * gb, reserveBytes: 5 * gb))
     }
 
+    @Test func selfUpdateOnlyNeedsTwoGigabytesLeftFree() {
+        let mb: Int64 = 1_000_000
+        // Well under both admin floors, still fine for a 40 MB package.
+        let low = DiskSpace(availableBytes: 3 * gb)
+        #expect(low.selfUpdateBlockReason(pkgBytes: nil) == nil)
+        #expect(low.selfUpdateBlockReason(pkgBytes: 40 * mb) == nil)
+        // Before the download only the 2 GB reserve counts.
+        #expect(DiskSpace(availableBytes: 2 * gb).selfUpdateBlockReason(pkgBytes: nil) == nil)
+        #expect(DiskSpace(availableBytes: 2 * gb - 1).selfUpdateBlockReason(pkgBytes: nil) != nil)
+        // After it, installing (twice the package) must still leave 2 GB.
+        #expect(DiskSpace(availableBytes: 2 * gb + 80 * mb).selfUpdateBlockReason(pkgBytes: 40 * mb) == nil)
+        #expect(DiskSpace(availableBytes: 2 * gb + 50 * mb).selfUpdateBlockReason(pkgBytes: 40 * mb) != nil)
+    }
+
     @Test func onlyItemsThatStillDontFitAreHeld() {
         let held = DiskHeldItems(stage: ["xcode": item(12), "zoom": item(1)], apply: ["photoshop": item(12)])
         let disk = DiskSpace(availableBytes: 15 * gb)
