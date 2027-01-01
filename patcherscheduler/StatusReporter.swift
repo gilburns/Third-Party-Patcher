@@ -287,6 +287,8 @@ struct StatusReporter {
             let held = DiskHeldItems.load()
             dd["heldDownloads"] = held.stillHeldForStage(disk: disk, applyFloorGB: prefs.diskMinimumFreeGBApply)
             dd["heldInstalls"]  = held.stillHeldForApply(disk: disk)
+            dd["heldRollbacks"] = held.stillHeldForRollback(disk: disk)
+                .filter(Set(prefs.rollbackHoldConfigured).contains)
         }
         if let notified = state.lowDiskNotifiedDate {
             dd["userNotified"] = ISO8601DateFormatter().string(from: notified)
@@ -386,6 +388,7 @@ struct StatusReporter {
         let held = DiskHeldItems.load()
         let items = held.stillHeldForStage(disk: disk, applyFloorGB: prefs.diskMinimumFreeGBApply)
             + held.stillHeldForApply(disk: disk)
+            + held.stillHeldForRollback(disk: disk).filter(Set(prefs.rollbackHoldConfigured).contains)
         if !items.isEmpty {
             line += " — too big for the space left: \(Array(Set(items)).sorted().joined(separator: ", "))"
         }

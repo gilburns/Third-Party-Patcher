@@ -1204,7 +1204,7 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<key>pfm_app_min</key>
 			<string>2.0.0</string>
 			<key>pfm_default</key>
-			<integer>15</integer>
+			<integer>10</integer>
 			<key>pfm_description</key>
 			<string>Minimum free space, in GB, on the startup volume for updates to be downloaded. Below it, downloads wait, and a download run already under way stops before its next item. Purgeable space macOS frees on demand counts as free, as in Storage settings. Kept rollback installers that can be downloaded again are deleted first to make room. Deadlines do not override this. '0' turns the check off. Download failures while the disk is nearly full are not counted toward 'StageDownloadFailThreshold'.</string>
 			<key>pfm_documentation_url</key>
@@ -1220,7 +1220,7 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<key>pfm_type</key>
 			<string>integer</string>
 			<key>pfm_value_placeholder</key>
-			<string>15</string>
+			<string>10</string>
 		</dict>
 		<dict>
 			<key>pfm_app_min</key>
@@ -1228,7 +1228,7 @@ During a profile replacement, the system updates payloads with the same 'Payload
 			<key>pfm_default</key>
 			<integer>5</integer>
 			<key>pfm_description</key>
-			<string>Minimum free space, in GB, on the startup volume for downloaded updates to be installed. Lower than the stage floor, since installing needs no download space and frees the downloaded file. It is also the space a single download must leave free: an update whose download and unpacking would take free space below it is skipped on its own, and smaller updates still download. Deadlines do not override this. '0' turns the check off. Install failures while the disk is nearly full are not counted toward 'ApplyFailThreshold'.</string>
+			<string>Minimum free space, in GB, on the startup volume for downloaded updates to be installed. Lower than the stage floor, since installing needs no download space and frees the downloaded file. It is also the space a single download must leave free: an update whose download and unpacking would take free space below it is skipped on its own, and smaller updates still download. Deadlines do not override this. '0' turns the check off. Install failures while the disk is nearly full are not counted toward 'ApplyFailThreshold'. A rollback (RollbackHold) does not wait for this floor; it waits only when the install itself would leave less than 2 GB free.</string>
 			<key>pfm_documentation_url</key>
 			<string>https://github.com/gilburns/Third-Party-Patcher/wiki/Preference-Keys#disk-space</string>
 			<key>pfm_name</key>

@@ -144,8 +144,25 @@ nonisolated struct DiskHeldItems: Codable, Equatable {
     var stage: [String: Item] = [:]
     /// Staged updates not installed, by label.
     var apply: [String: Item] = [:]
+    /// RollbackHold labels whose kept installer won't fit to install, by label. Written
+    /// by the rollback pass, which ignores the apply floor but not the space an install needs.
+    var rollback: [String: Item] = [:]
 
-    var isEmpty: Bool { stage.isEmpty && apply.isEmpty }
+    var isEmpty: Bool { stage.isEmpty && apply.isEmpty && rollback.isEmpty }
+
+    init(stage: [String: Item] = [:], apply: [String: Item] = [:], rollback: [String: Item] = [:]) {
+        self.stage = stage
+        self.apply = apply
+        self.rollback = rollback
+    }
+
+    /// Any missing section reads as empty.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        stage    = try c.decodeIfPresent([String: Item].self, forKey: .stage) ?? [:]
+        apply    = try c.decodeIfPresent([String: Item].self, forKey: .apply) ?? [:]
+        rollback = try c.decodeIfPresent([String: Item].self, forKey: .rollback) ?? [:]
+    }
 
     static var url: URL {
         AppConstants.patcherConfigFolderURL.appendingPathComponent("disk_held.json")
@@ -190,6 +207,11 @@ nonisolated struct DiskHeldItems: Codable, Equatable {
     func stillHeldForApply(disk: DiskSpace) -> [String] {
         Self.stillHeld(apply, disk: disk, reserveBytes: DiskSpace.applyReserveBytes)
     }
+
+    /// Rollback-held labels that still don't fit.
+    func stillHeldForRollback(disk: DiskSpace) -> [String] {
+        Self.stillHeld(rollback, disk: disk, reserveBytes: DiskSpace.applyReserveBytes)
+    }
 }
 
 // MARK: - Menu notice
@@ -209,7 +231,8 @@ nonisolated struct DiskPause: Equatable {
     static func evaluate(disk: DiskSpace?, stageFloorGB: Int, applyFloorGB: Int,
                          hasUpdatesToDownload: Bool, hasUpdatesToInstall: Bool,
                          held: DiskHeldItems = DiskHeldItems(),
-                         pendingDownloads: Set<String> = [], pendingInstalls: Set<String> = []) -> DiskPause? {
+                         pendingDownloads: Set<String> = [], pendingInstalls: Set<String> = [],
+                         pendingRollbacks: Set<String> = []) -> DiskPause? {
         guard let disk else { return nil }
         let downloads = hasUpdatesToDownload
             && disk.blocks(.stage, stageFloorGB: stageFloorGB, applyFloorGB: applyFloorGB)
@@ -223,9 +246,44 @@ nonisolated struct DiskPause: Equatable {
         if !installs {
             heldLabels += held.stillHeldForApply(disk: disk).filter(pendingInstalls.contains)
         }
+        // A rollback ignores the apply floor, so it's listed even when installs are paused.
+        heldLabels += held.stillHeldForRollback(disk: disk).filter(pendingRollbacks.contains)
         guard downloads || installs || !heldLabels.isEmpty else { return nil }
         return DiskPause(downloadsPaused: downloads, installsPaused: installs,
                          availableBytes: disk.availableBytes,
                          heldLabels: Array(Set(heldLabels)).sorted())
+    }
+}
+
+// MARK: - On-demand actions
+
+/// Whether low disk space would stop an on-demand action before it does anything, so
+/// PatcherMenu and Available Software can disable its button. Mirrors patcher: a stage
+/// run stops before its first download below DiskMinimumFreeGBStage, an apply installs
+/// nothing below DiskMinimumFreeGBApply, and a single update too big for the space left
+/// is skipped.
+nonisolated enum DiskOnDemand {
+
+    /// True when a Download new Updates run would stop before its first download.
+    static func blocksDownloads(disk: DiskSpace?, stageFloorGB: Int) -> Bool {
+        disk?.isBelow(floorGB: stageFloorGB) ?? false
+    }
+
+    /// True when an Apply pending updates run would install nothing.
+    static func blocksInstalls(disk: DiskSpace?, applyFloorGB: Int) -> Bool {
+        disk?.isBelow(floorGB: applyFloorGB) ?? false
+    }
+
+    /// True when installing `label` now would only be skipped for space. `staged` says
+    /// whether its download is already on disk; one that isn't must download first.
+    static func blocksUpdate(label: String, staged: Bool, disk: DiskSpace?, held: DiskHeldItems,
+                             stageFloorGB: Int, applyFloorGB: Int) -> Bool {
+        guard let disk else { return false }
+        if disk.isBelow(floorGB: applyFloorGB) { return true }
+        if staged {
+            return held.stillHeldForApply(disk: disk).contains(label)
+        }
+        return disk.isBelow(floorGB: stageFloorGB)
+            || held.stillHeldForStage(disk: disk, applyFloorGB: applyFloorGB).contains(label)
     }
 }

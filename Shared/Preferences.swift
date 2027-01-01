@@ -682,10 +682,10 @@ struct Preferences {
     /// Minimum free space (GB, decimal) on the startup volume for stage to download.
     /// Below it, downloads wait; a stage run already under way stops before its next
     /// download. Deadlines don't override it. 0 turns the check off. Clamped to 0–1000.
-    /// Defaults to 15: a zip is downloaded and then extracted, so staging needs room
-    /// for about twice the download.
+    /// Defaults to 10: room for most downloads while they're unpacked and checked. A
+    /// single update too big for the space left is held back on its own (DiskHeldItems).
     var diskMinimumFreeGBStage: Int {
-        min(1000, max(0, prefs["DiskMinimumFreeGBStage"] as? Int ?? 15))
+        min(1000, max(0, prefs["DiskMinimumFreeGBStage"] as? Int ?? 10))
     }
 
     /// Minimum free space (GB, decimal) for apply to install already-staged updates.

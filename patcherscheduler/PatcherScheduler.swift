@@ -49,7 +49,8 @@ struct PatcherScheduler {
 
         // ── Rollback ──────────────────────────────────────────────────────────
         // RollbackHold: a rollback is urgent and its installers are already on disk, so it
-        // runs every cycle after removal with no network, battery, metered or Focus gating.
+        // runs every cycle after removal with no network, battery, metered or Focus gating,
+        // and ignores the apply disk floor. patcher holds back only a rollback that won't fit.
         // It also releases labels taken out of RollbackHold, so it keeps running while any
         // label is still held.
         if !prefs.rollbackHoldConfigured.isEmpty || !RollbackStore.heldLabels().isEmpty {
@@ -75,16 +76,22 @@ struct PatcherScheduler {
 
         // ── Disk space ────────────────────────────────────────────────────────
         // Each gated phase reads the space fresh (a stage run can fill the disk before
-        // apply). Here, once space is back above both floors, the low-space notification
-        // is withdrawn and its clock reset, so the next shortage notifies at once.
-        if state.lowDiskNotifiedDate != nil, let disk = DiskSpace.current(),
-           !disk.isBelow(floorGB: prefs.diskMinimumFreeGBStage),
-           !disk.isBelow(floorGB: prefs.diskMinimumFreeGBApply),
-           diskHeldWaiting(disk: disk).isEmpty {
-            state.lowDiskNotifiedDate = nil
-            UserNotificationQueue.enqueue(.withdraw(replaceID: Self.lowDiskNotificationID))
-            Logger.log("💾 Disk space is back above the floors (\(disk.summary)) — low-space notice cleared.")
-            dirty = true
+        // apply). Here, once low space no longer holds anything back (space is back above
+        // the floors, or nothing is waiting behind them), the low-space notification is
+        // withdrawn and its clock reset, so the next shortage notifies at once.
+        if state.lowDiskNotifiedDate != nil, let disk = DiskSpace.current() {
+            let aboveFloors = !disk.isBelow(floorGB: prefs.diskMinimumFreeGBStage)
+                && !disk.isBelow(floorGB: prefs.diskMinimumFreeGBApply)
+            let downloadsHeld = disk.isBelow(floorGB: prefs.diskMinimumFreeGBStage) && !unstagedPendingLabels().isEmpty
+            let installsHeld = disk.isBelow(floorGB: prefs.diskMinimumFreeGBApply) && !stagedLabels().isEmpty
+            if !downloadsHeld, !installsHeld, diskHeldWaiting(disk: disk).isEmpty {
+                state.lowDiskNotifiedDate = nil
+                UserNotificationQueue.enqueue(.withdraw(replaceID: Self.lowDiskNotificationID))
+                Logger.log(aboveFloors
+                    ? "💾 Disk space is back above the floors (\(disk.summary)) — low-space notice cleared."
+                    : "💾 Low disk space is no longer holding any update back (\(disk.summary)) — low-space notice cleared.")
+                dirty = true
+            }
         }
 
         /// True (and logs why) when battery, disk-space or metered-network policy forbids
@@ -529,45 +536,38 @@ struct PatcherScheduler {
     /// Deletes kept rollback installers that can be downloaded again, largest first,
     /// until `floorGB` is met or none are left. Returns the space available afterwards.
     private func reclaimRollbackSpace(floorGB: Int, disk: DiskSpace) -> DiskSpace {
-        var manifests: [String: RollbackManifest] = [:]
-        var latest: [String: String] = [:]
-        let holdList = Set(prefs.rollbackHoldConfigured)
-        for label in RollbackStore.labels() where !holdList.contains(label) {
-            guard let m = RollbackStore.manifest(for: label) else { continue }
-            manifests[label] = m
-            let plistURL = AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(label).plist")
-            if let data = try? Data(contentsOf: plistURL),
-               let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-               let v = plist["appNewVersion"] as? String, !v.isEmpty {
-                latest[label] = v
-            }
-        }
-        var disk = disk
-        for e in RollbackStore.redownloadable(manifests: manifests, latestVersions: latest) {
-            guard disk.isBelow(floorGB: floorGB) else { break }
-            do {
-                try RollbackStore.evict(label: e.label, version: e.version)
+        let result = RollbackStore.reclaimSpace(
+            disk: disk, sparing: Set(prefs.rollbackHoldConfigured),
+            latestVersion: { label in
+                let url = AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(label).plist")
+                guard let data = try? Data(contentsOf: url),
+                      let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+                else { return nil }
+                return plist["appNewVersion"] as? String
+            },
+            while: { $0.isBelow(floorGB: floorGB) })
+        for r in result.reclaimed {
+            let e = r.eviction
+            if let error = r.error {
+                Logger.log("⚠️ Low disk space — could not delete the kept \(e.label) v\(e.version) installer: \(error.localizedDescription)")
+            } else {
                 let size = ByteCountFormatter.string(fromByteCount: e.bytes, countStyle: .file)
                 Logger.log("💾 Low disk space — deleted the kept \(e.label) v\(e.version) rollback installer (\(size)); it can be downloaded again.")
-            } catch {
-                Logger.log("⚠️ Low disk space — could not delete the kept \(e.label) v\(e.version) installer: \(error.localizedDescription)")
             }
-            disk = DiskSpace.current() ?? disk
         }
-        return disk
+        return result.disk
     }
 
-    /// Tells the user low disk space is holding updates back, at most once every
-    /// DiskLowSpaceNotifyIntervalDays, when DiskLowSpaceNotifyUser allows it.
     /// Labels patcher held back on their own for disk space that are still waiting and
-    /// still too big for the space available.
+    /// still too big for the space available, including RollbackHold rollbacks.
     private func diskHeldWaiting(disk: DiskSpace) -> [String] {
         let held = DiskHeldItems.load()
         guard !held.isEmpty else { return [] }
         let downloads = held.stillHeldForStage(disk: disk, applyFloorGB: prefs.diskMinimumFreeGBApply)
             .filter(unstagedPendingLabels().contains)
         let installs = held.stillHeldForApply(disk: disk).filter(stagedLabels().contains)
-        return Array(Set(downloads + installs)).sorted()
+        let rollbacks = held.stillHeldForRollback(disk: disk).filter(Set(prefs.rollbackHoldConfigured).contains)
+        return Array(Set(downloads + installs + rollbacks)).sorted()
     }
 
     /// The app's name from its discovered plist, or the label.
@@ -579,6 +579,8 @@ struct PatcherScheduler {
         return name
     }
 
+    /// Tells the user low disk space is holding updates back, at most once every
+    /// DiskLowSpaceNotifyIntervalDays, when DiskLowSpaceNotifyUser allows it.
     /// `apps` names the updates held back on their own; empty when a floor holds back
     /// everything.
     private func notifyLowDisk(_ disk: DiskSpace, apps: [String] = [], state: inout SchedulerState, now: Date) {
@@ -1347,8 +1349,8 @@ struct PatcherScheduler {
             .map(\.lastPathComponent))
     }
 
-    /// Returns true when a discovered item needs updating (updateStatus == "updateRequired")
-    /// but has no staged file waiting in Cache/ yet — i.e. apply would have to skip it today.
+    /// Returns true when a discovered item needs updating and stage would download it,
+    /// but it has no staged file waiting in Cache/ yet — i.e. apply would have to skip it today.
     /// Used to decide whether to run a catch-up stage pass ahead of, or immediately before, apply.
     /// Items too big to download in the space left (disk_held.json) don't count: staging
     /// again would only skip them, so they don't trigger a catch-up stage every cycle.
@@ -1361,26 +1363,11 @@ struct PatcherScheduler {
         return !unstaged.isEmpty
     }
 
-    /// Discovered labels that need updating (updateStatus == "updateRequired") but have no
-    /// staged file in Cache/ yet.
+    /// Discovered labels that need updating but have no staged file in Cache/ yet, minus
+    /// those the stage phase would skip (stage-broken, apply-broken version, home-folder
+    /// only, version-mismatch throttled). The same list PatcherMenu counts.
     private func unstagedPendingLabels() -> Set<String> {
-        let fm = FileManager.default
-        let staged = stagedLabels()
-
-        guard let plists = try? fm.contentsOfDirectory(
-            at: AppConstants.patcherDiscoveredFolderURL, includingPropertiesForKeys: nil
-        ) else { return [] }
-
-        return Set(plists.compactMap { url -> String? in
-            guard url.pathExtension == "plist" else { return nil }
-            let label = url.deletingPathExtension().lastPathComponent
-            guard !staged.contains(label),
-                  let data = try? Data(contentsOf: url),
-                  let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                  dict["updateStatus"] as? String == "updateRequired"
-            else { return nil }
-            return label
-        })
+        StageCandidates.labels(prefs: prefs, staged: stagedLabels())
     }
 
 

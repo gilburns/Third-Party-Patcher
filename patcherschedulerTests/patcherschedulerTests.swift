@@ -930,7 +930,7 @@ struct DiskSpaceTests {
     }
 }
 
-struct DiskPerItemTests {
+@Suite(.serialized) struct DiskPerItemTests {
 
     private let gb: Int64 = 1_000_000_000
     private func item(_ needGB: Int64) -> DiskHeldItems.Item { DiskHeldItems.Item(needBytes: needGB * gb, date: Date()) }
@@ -980,6 +980,48 @@ struct DiskPerItemTests {
         #expect(pause?.heldLabels == [])
     }
 
+    @Test func heldRollbacksAreListedEvenWhenTheApplyFloorPausesInstalls() {
+        let held = DiskHeldItems(rollback: ["slack": item(6), "notHeldAnyMore": item(6)])
+        let pause = DiskPause.evaluate(disk: DiskSpace(availableBytes: 4 * gb), stageFloorGB: 15, applyFloorGB: 5,
+                                       hasUpdatesToDownload: false, hasUpdatesToInstall: true,
+                                       held: held, pendingInstalls: ["slack"], pendingRollbacks: ["slack"])
+        #expect(pause?.installsPaused == true)
+        #expect(pause?.heldLabels == ["slack"])
+        #expect(held.stillHeldForRollback(disk: DiskSpace(availableBytes: 10 * gb)) == [])
+    }
+
+    @Test func aFileWithoutTheRollbackSectionStillLoads() throws {
+        try FileManager.default.createDirectory(at: DiskHeldItems.url.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data(#"{"stage":{"xcode":{"needBytes":12,"date":"2026-12-31T00:00:00Z"}}}"#.utf8)
+            .write(to: DiskHeldItems.url)
+        let held = DiskHeldItems.load()
+        #expect(held.stage["xcode"]?.needBytes == 12)
+        #expect(held.apply.isEmpty && held.rollback.isEmpty)
+        try DiskHeldItems().save()
+    }
+
+    @Test func onDemandButtonsFollowWhatPatcherWouldDo() {
+        let held = DiskHeldItems(stage: ["xcode": item(12)], apply: ["photoshop": item(12)])
+        let ok = DiskSpace(availableBytes: 20 * gb), low = DiskSpace(availableBytes: 11 * gb)
+        #expect(DiskOnDemand.blocksDownloads(disk: low, stageFloorGB: 15))
+        #expect(!DiskOnDemand.blocksDownloads(disk: ok, stageFloorGB: 15))
+        #expect(!DiskOnDemand.blocksDownloads(disk: nil, stageFloorGB: 15))
+        func blocks(_ label: String, staged: Bool, _ disk: DiskSpace) -> Bool {
+            DiskOnDemand.blocksUpdate(label: label, staged: staged, disk: disk, held: held,
+                                      stageFloorGB: 15, applyFloorGB: 5)
+        }
+        #expect(blocks("zoom", staged: false, low))           // below the stage floor
+        #expect(!blocks("zoom", staged: false, ok))
+        #expect(!blocks("xcode", staged: false, ok))          // 12 + 5 reserve fits in 20
+        #expect(blocks("xcode", staged: false, DiskSpace(availableBytes: 16 * gb)))
+        #expect(!blocks("zoom", staged: true, low))           // above the apply floor
+        #expect(blocks("zoom", staged: true, DiskSpace(availableBytes: 4 * gb)))    // below it
+        #expect(DiskOnDemand.blocksInstalls(disk: DiskSpace(availableBytes: 4 * gb), applyFloorGB: 5))
+        #expect(!DiskOnDemand.blocksInstalls(disk: low, applyFloorGB: 5))
+        #expect(blocks("photoshop", staged: true, low))       // 12 + 2 reserve doesn't fit in 11
+    }
+
     @Test func heldItemsRoundTripAndAnEmptyListRemovesTheFile() throws {
         let held = DiskHeldItems(stage: ["xcode": item(12)])
         try held.save()
@@ -993,7 +1035,7 @@ struct DiskPreferenceTests {
 
     @Test func defaults() {
         let p = Preferences(testPrefs: [:])
-        #expect(p.diskMinimumFreeGBStage == 15)
+        #expect(p.diskMinimumFreeGBStage == 10)
         #expect(p.diskMinimumFreeGBApply == 5)
         #expect(p.diskLowSpaceNotifyUser)
         #expect(p.diskLowSpaceNotifyIntervalDays == 3)
@@ -1201,5 +1243,49 @@ struct MeteredPauseTests {
 
     @Test func noNoticeOnceOverrideReached() {
         #expect(pause(hotspot, since: Calendar.current.date(byAdding: .day, value: -31, to: Date())!) == nil)
+    }
+}
+
+struct StageCandidatesTests {
+
+    private let fm = FileManager.default
+
+    private func discover(_ label: String, version: String, paths: [String] = ["/Applications/X.app"]) throws {
+        let dir = AppConstants.patcherDiscoveredFolderURL
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let plist: [String: Any] = ["updateStatus": "updateRequired", "appNewVersion": version, "name": label,
+                                    "foundInstalls": paths.map { ["path": $0] }]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: dir.appendingPathComponent("\(label).plist"))
+    }
+
+    private func throttle(_ label: String, atVersion version: String) throws {
+        let dir = AppConstants.patcherCacheFolderURL.appendingPathComponent(label)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let json: [String: Any] = ["lastCheckedUpToDateTimestamp": ISO8601DateFormatter().string(from: Date()),
+                                   "throttledAtAppNewVersion": version]
+        try JSONSerialization.data(withJSONObject: json).write(to: dir.appendingPathComponent("metadata.json"))
+    }
+
+    @Test func leavesOutWhatStageWouldSkip() throws {
+        let id = UUID().uuidString.prefix(8)
+        let plain = "plain-\(id)", staged = "staged-\(id)", throttled = "throttled-\(id)"
+        let newer = "newer-\(id)", home = "home-\(id)"
+        let mine: Set<String> = [plain, staged, throttled, newer, home]
+        defer {
+            for l in mine {
+                try? fm.removeItem(at: AppConstants.patcherDiscoveredFolderURL.appendingPathComponent("\(l).plist"))
+                try? fm.removeItem(at: AppConstants.patcherCacheFolderURL.appendingPathComponent(l))
+            }
+        }
+        for l in [plain, staged, throttled] { try discover(l, version: "2.0") }
+        try discover(newer, version: "3.0")
+        try discover(home, version: "2.0", paths: ["/Users/someone/Applications/X.app"])
+        try throttle(throttled, atVersion: "2.0")
+        try throttle(newer, atVersion: "2.0")        // a newer version ends the throttle
+
+        let prefs = Preferences(testPrefs: ["IgnoreAppsInHomeFolder": true])
+        let labels = StageCandidates.labels(prefs: prefs, staged: [staged]).intersection(mine)
+        #expect(labels == [plain, newer])
     }
 }

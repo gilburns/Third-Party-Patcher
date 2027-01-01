@@ -343,8 +343,28 @@ final class PatcherMenuViewModel: ObservableObject {
             hasUpdatesToInstall: hasPendingPatches && installDue,
             held: diskHeld,
             pendingDownloads: Set(detectedPatches.map(\.id)),
-            pendingInstalls: installDue ? Set(stagedPatches.map(\.id)) : []
+            pendingInstalls: installDue ? Set(stagedPatches.map(\.id)) : [],
+            pendingRollbacks: Set(preferences.rollbackHoldConfigured)
         )
+    }
+
+    /// True when low space would stop a Download new Updates run before its first download.
+    /// Read directly, not from `diskPause`, which gives way to a power pause.
+    var downloadsBlockedByDisk: Bool {
+        DiskOnDemand.blocksDownloads(disk: diskSpace, stageFloorGB: preferences.diskMinimumFreeGBStage)
+    }
+
+    /// True when low space would stop an Apply pending updates run from installing anything.
+    var installsBlockedByDisk: Bool {
+        DiskOnDemand.blocksInstalls(disk: diskSpace, applyFloorGB: preferences.diskMinimumFreeGBApply)
+    }
+
+    /// True when installing `label` now would only be skipped for low space.
+    func updateBlockedByDisk(_ label: String) -> Bool {
+        DiskOnDemand.blocksUpdate(label: label, staged: stagedPatches.contains { $0.id == label },
+                                  disk: diskSpace, held: diskHeld,
+                                  stageFloorGB: preferences.diskMinimumFreeGBStage,
+                                  applyFloorGB: preferences.diskMinimumFreeGBApply)
     }
 
     /// Display names of the apps a disk pause names, in its order.
@@ -352,6 +372,7 @@ final class PatcherMenuViewModel: ObservableObject {
         labels.map { label in
             detectedPatches.first { $0.id == label }?.displayName
                 ?? stagedPatches.first { $0.id == label }?.displayName
+                ?? (discoveredPlist(for: label)?["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                 ?? label
         }
     }
@@ -642,97 +663,16 @@ final class PatcherMenuViewModel: ObservableObject {
     }
 
     private func loadDetectedPatches(excluding staged: [StagedPatch]) -> [DetectedPatch] {
-        let stagedIDs = Set(staged.map(\.id))
-
-        // Load stage-level and apply-level exclusions from config.json so the count
-        // matches what the stage phase would actually attempt to download.
-        let configExcluded = loadStageExclusions()
-
-        let discoveredURL = AppConstants.patcherDiscoveredFolderURL
-        guard let plists = try? FileManager.default.contentsOfDirectory(
-            at: discoveredURL, includingPropertiesForKeys: nil
-        ) else { return [] }
-
-        let ignoreAppsInHomeFolder = preferences.ignoreAppsInHomeFolder
-
-        var patches: [DetectedPatch] = []
-        for plist in plists where plist.pathExtension == "plist" {
-            let label = plist.deletingPathExtension().lastPathComponent
-
-            guard !stagedIDs.contains(label) else { continue }
-            guard !configExcluded.contains(label) else { continue }
-            guard let data = try? Data(contentsOf: plist),
-                  let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                  let status = dict["updateStatus"] as? String, status == "updateRequired"
-            else { continue }
-
-            // Mirror stage phase: skip if all installs are in /Users/ and IgnoreAppsInHomeFolder is enabled
-            if ignoreAppsInHomeFolder,
-               let foundInstalls = dict["foundInstalls"] as? [[String: Any]],
-               !foundInstalls.isEmpty,
-               foundInstalls.allSatisfy({ ($0["path"] as? String ?? "").hasPrefix("/Users/") }) {
-                continue
+        // The same list the scheduler treats as waiting to download, so the count matches
+        // what the stage phase would actually attempt.
+        StageCandidates.load(prefs: preferences, staged: Set(staged.map(\.id)))
+            .map { label, dict in
+                DetectedPatch(id: label, displayName: dict["name"] as? String ?? label,
+                              installedVersion: dict["installedVersion"] as? String,
+                              availableVersion: dict["appNewVersion"] as? String,
+                              installPaths: installPaths(from: dict))
             }
-
-            // Mirror stage phase: skip if label is within the version-mismatch throttle window
-            let availableVersion = dict["appNewVersion"] as? String ?? ""
-            if isVersionMismatchThrottled(label: label, currentAppNewVersion: availableVersion,
-                                          intervalDays: preferences.versionMismatchThrottleDays) {
-                continue
-            }
-
-            // Also exclude apply-broken labels whose broken version matches the available version
-            if let brokenVersion = configExcluded.applyBrokenVersion(for: label),
-               availableVersion == brokenVersion || availableVersion.isEmpty {
-                continue
-            }
-
-            let version = dict["appNewVersion"] as? String
-            let name = dict["name"] as? String ?? label
-            patches.append(DetectedPatch(id: label, displayName: name,
-                                         installedVersion: dict["installedVersion"] as? String,
-                                         availableVersion: version,
-                                         installPaths: installPaths(from: dict)))
-        }
-        return patches.sorted {
-            $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
-        }
-    }
-
-    private func isVersionMismatchThrottled(label: String, currentAppNewVersion: String, intervalDays: Int) -> Bool {
-        let metadataURL = AppConstants.patcherCacheFolderURL
-            .appendingPathComponent(label)
-            .appendingPathComponent("metadata.json")
-        guard let data = try? Data(contentsOf: metadataURL),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let timestampStr = json["lastCheckedUpToDateTimestamp"] as? String
-        else { return false }
-        if !currentAppNewVersion.isEmpty,
-           let throttledAt = json["throttledAtAppNewVersion"] as? String,
-           throttledAt != currentAppNewVersion {
-            return false
-        }
-        let iso = ISO8601DateFormatter()
-        guard let lastChecked = iso.date(from: timestampStr) else { return false }
-        let daysSince = Calendar.current.dateComponents([.day], from: lastChecked, to: Date()).day ?? Int.max
-        return daysSince < intervalDays
-    }
-
-    private func loadStageExclusions() -> StageExclusions {
-        guard let data = try? Data(contentsOf: AppConstants.patcherConfigFileURL),
-              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return StageExclusions(broken: [], applyBroken: [:]) }
-        let broken = config["stageBrokenLabels"] as? [String] ?? []
-        let applyBroken = config["applyBrokenVersions"] as? [String: String] ?? [:]
-        return StageExclusions(broken: broken, applyBroken: applyBroken)
-    }
-
-    private struct StageExclusions {
-        let broken: [String]
-        let applyBroken: [String: String]
-
-        func contains(_ label: String) -> Bool { broken.contains(label) }
-        func applyBrokenVersion(for label: String) -> String? { applyBroken[label] }
+            .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
     }
 
     private func discoveredPlist(for label: String) -> [String: Any]? {

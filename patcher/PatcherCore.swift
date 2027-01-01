@@ -1985,6 +1985,26 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
     detachStalePatcherMounts()
 
     let prefs = Preferences()
+
+    // Below DiskMinimumFreeGBApply, nothing is installed, on demand included (the
+    // scheduler already holds a scheduled apply back). Kept rollback installers that can
+    // be downloaded again go first. A rollback ignores the floor.
+    if !rollbackMode, let disk = DiskSpace.current(),
+       disk.isBelow(floorGB: prefs.diskMinimumFreeGBApply) {
+        let floor = prefs.diskMinimumFreeGBApply
+        let result = RollbackStore.reclaimSpace(
+            disk: disk, sparing: Set(prefs.rollbackHoldConfigured),
+            latestVersion: { discoveredPlist(for: $0)?["appNewVersion"] as? String },
+            while: { $0.isBelow(floorGB: floor) })
+        for r in result.reclaimed where r.error == nil {
+            Logger.log("💾 Low disk space — deleted the kept \(r.eviction.label) v\(r.eviction.version) rollback installer (\(formattedBytes(r.eviction.bytes))); it can be downloaded again.")
+        }
+        if let reason = result.disk.blockReason(for: .apply, stageFloorGB: 0, applyFloorGB: floor) {
+            Logger.log("💾 Apply skipped — \(reason). Free up space to install updates.")
+            return
+        }
+    }
+
     // Labels in RollbackHold, or rolled back and held, are left to the rollback pass.
     let heldLabels: Set<String> = rollbackMode ? [] : rollbackHeldLabels(prefs: prefs)
 
@@ -2611,7 +2631,13 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
             } else if rollbackMode {
                 dialog?.setFailed(item: dialogItem)
                 failedCount += 1
-                noteRollbackFailure(label: label, version: appNewVersion, threshold: applyFailThreshold)
+                // Out of space: not the installer's fault, so it doesn't count toward
+                // giving up. A rollback ignores the apply floor, so only a full disk counts.
+                if let disk = DiskSpace.current(), disk.explainsFailure(floorGB: 0) {
+                    Logger.log("💾 The disk is nearly full (\(disk.summary)) — not counted as a failed rollback of \(label)")
+                } else {
+                    noteRollbackFailure(label: label, version: appNewVersion, threshold: applyFailThreshold)
+                }
             } else if success {
                 // When appNewVersion was unknown at staging time (e.g. pkgInDmg version inspection
                 // is unsupported), read the actual version that is now on disk so history and the
@@ -3702,7 +3728,9 @@ private struct RollbackPassNotes {
 
 /// The rollback pass (`patcher rollback`). The scheduler runs it every cycle, after the
 /// removal pass, while RollbackHold lists a label or any label is held. The installers are
-/// already on disk, so it isn't gated by network, battery, metered network or Focus.
+/// already on disk, so it isn't gated by network, battery, metered network, Focus or the
+/// apply disk floor. A rollback whose install won't fit in the space left waits, listed in
+/// disk_held.json, with no window.
 ///
 /// - A label taken out of RollbackHold is released: its hold is cleared and it goes back
 ///   to normal patching.
@@ -3723,6 +3751,17 @@ func runRollbackPass(showAll: Bool) {
 
     let removal = Set(prefs.removalLabelsExcludedFromPatching)
     var installs: [String: RollbackInstall] = [:]
+    var diskHeld: [String: DiskHeldItems.Item] = [:]
+    defer {
+        // The pass covers every RollbackHold label, so this replaces the list.
+        var held = DiskHeldItems.load()
+        if held.rollback != diskHeld {
+            held.rollback = diskHeld
+            do { try held.save() } catch {
+                Logger.log("⚠️ Rollback: could not save \(DiskHeldItems.url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+    }
     for label in holdList {
         if removal.contains(label) {
             notes.note(label, "⏭️ Rollback: \(label) is in RemovalLabels — removed, not rolled back")
@@ -3772,6 +3811,15 @@ func runRollbackPass(showAll: Bool) {
                 recordRollbackEvent(label: label, type: LabelHistoryEvent.EventType.heldVersionDrift, version: entry.version,
                                     fromVersion: entry.version, toVersion: installed)
             }
+            // A rollback ignores the apply floor (it's urgent), but not the space the
+            // install itself needs: without it the rollback window would open every cycle
+            // only to skip. Kept installers that can be downloaded again go first.
+            let need = DiskSpace.applyNeed(stagedBytes: entry.sizeBytes)
+            if !rollbackFits(need: need, sparing: holdSet) {
+                notes.note(label, "💾 Rollback: \(label) → \(entry.version) waiting for disk space — needs about \(formattedBytes(need)) to install")
+                diskHeld[label] = DiskHeldItems.Item(needBytes: need, date: Date())
+                continue
+            }
             guard cloneFromRollbackStore(label: label, entry: entry, plist: plist) else {
                 notes.note(label, "⚠️ Rollback: \(label) → \(entry.version) not started (see above)")
                 continue
@@ -3785,6 +3833,27 @@ func runRollbackPass(showAll: Bool) {
     applyUpdates(rollback: installs)
     // A clone left behind by a skip or failure is removed; the next pass clones again.
     for label in installs.keys { removeStagedInstallFileIfPresent(label: label) }
+}
+
+/// True when an install needing `need` bytes leaves the apply reserve free, after deleting
+/// kept installers (of labels not in `sparing`) that can be downloaded again if needed.
+/// True when the space can't be read.
+private func rollbackFits(need: Int64, sparing: Set<String>) -> Bool {
+    guard let disk = DiskSpace.current() else { return true }
+    let reserve = DiskSpace.applyReserveBytes
+    let result = RollbackStore.reclaimSpace(
+        disk: disk, sparing: sparing,
+        latestVersion: { discoveredPlist(for: $0)?["appNewVersion"] as? String },
+        while: { !$0.fits(needBytes: need, reserveBytes: reserve) })
+    for r in result.reclaimed {
+        let e = r.eviction
+        if let error = r.error {
+            Logger.log("⚠️ Rollback: could not delete the kept \(e.label) v\(e.version) installer to make room: \(error.localizedDescription)")
+        } else {
+            Logger.log("💾 Rollback: deleted the kept \(e.label) v\(e.version) installer (\(formattedBytes(e.bytes))) to make room; it can be downloaded again.")
+        }
+    }
+    return result.disk.fits(needBytes: need, reserveBytes: reserve)
 }
 
 /// Checks a kept installer (checksum and Team ID) and clones it into the label's cache

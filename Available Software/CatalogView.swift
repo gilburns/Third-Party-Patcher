@@ -223,10 +223,13 @@ struct CatalogView: View {
             Button("Apply pending updates") {
                 vm.triggerApply()
             }
-            .disabled(vm.stagedPatches.isEmpty)
+            .disabled(vm.stagedPatches.isEmpty || vm.installsBlockedByDisk)
             .help(vm.stagedPatches.isEmpty
-                  ? "No staged updates — run Download first"
-                  : "Apply any staged pending updates")
+                  ? Text("No staged updates — run Download first")
+                  : vm.installsBlockedByDisk
+                    ? Text("Not enough storage to install updates — free up space first",
+                                   comment: "Tooltip on a disabled Apply item or button while the Mac is too low on storage to install updates.")
+                    : Text("Apply any staged pending updates"))
 
             if vm.preferences.showMenuDownloadAction
                 || vm.preferences.showMenuCheckAction
@@ -237,10 +240,13 @@ struct CatalogView: View {
                 Button("Download new Updates") {
                     vm.triggerStage()
                 }
-                .disabled(!hasDetectedUpdates)
-                .help(hasDetectedUpdates
-                      ? "Download and verify any available updates"
-                      : "No new updates detected — run Check or Scan first")
+                .disabled(!hasDetectedUpdates || vm.downloadsBlockedByDisk)
+                .help(!hasDetectedUpdates
+                      ? Text("No new updates detected — run Check or Scan first")
+                      : vm.downloadsBlockedByDisk
+                        ? Text("Not enough storage to download updates — free up space first",
+                               comment: "Tooltip on the disabled Download new Updates item in the Run Now menu while the Mac is too low on storage to download.")
+                        : Text("Download and verify any available updates"))
             }
             if vm.preferences.showMenuCheckAction {
                 Button("Check for Updates") {
@@ -1835,7 +1841,9 @@ private struct SoftwareDetailView: View {
         if !offersInstallItem {
             Button("Apply All Updates") { vm.triggerApply() }
                 .buttonStyle(.borderedProminent).controlSize(.large)
-                .disabled(vm.activeLabel != nil)
+                .disabled(vm.activeLabel != nil || vm.installsBlockedByDisk)
+                .help(vm.installsBlockedByDisk ? Text("Not enough storage to install updates — free up space first",
+                                   comment: "Tooltip on a disabled Apply item or button while the Mac is too low on storage to install updates.") : Text(verbatim: ""))
         } else if isInstalling {
             HStack(spacing: 6) {
                 if let fraction = vm.activeFraction {
@@ -1854,6 +1862,7 @@ private struct SoftwareDetailView: View {
                 .foregroundStyle(.secondary)
         } else {
             let applied = !hasPendingUpdate
+            let diskBlocked = !applied && vm.updateBlockedByDisk(label)
             Button {
                 vm.updateLabelNow(label)
             } label: {
@@ -1865,9 +1874,11 @@ private struct SoftwareDetailView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(applied)
+            .disabled(applied || diskBlocked)
             .keyboardShortcut(.init("i", modifiers: [.command]))
             .help(applied ? Text(verbatim: "")
+                  : diskBlocked ? Text("Not enough storage for this update — free up space first",
+                                       comment: "Tooltip on a disabled install button while the Mac is too low on storage for that update.")
                           : Text("Download and install this update now",
                                  comment: "Tooltip on the Install Update button on a pending download's details page in Available Software."))
         }
