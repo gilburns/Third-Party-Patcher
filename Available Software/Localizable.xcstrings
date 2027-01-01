@@ -120,6 +120,12 @@
         }
       }
     },
+    "Not enough storage" : {
+      "comment" : "Activity pane: an install the user asked for wasn't started or finished because the Mac is too low on storage."
+    },
+    "Not enough storage to install this app — free up space first" : {
+      "comment" : "Tooltip on a disabled catalog Install button while the Mac is too low on storage to download and install it."
+    },
     "Not enough storage for this update — free up space first" : {
       "comment" : "Tooltip on a disabled install button while the Mac is too low on storage for that update."
     },

@@ -954,13 +954,16 @@ private struct CatalogGridItem: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {
+            let diskBlocked = item.installedVersion == nil && vm.updateBlockedByDisk(item.id)
             Button(item.installedVersion != nil ? "Installed" : "Install") {
                 vm.installLabel(item.id)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
             .foregroundStyle(.blue, .blue)
-            .disabled(item.installedVersion != nil)
+            .disabled(item.installedVersion != nil || diskBlocked)
+            .help(diskBlocked ? Text("Not enough storage to install this app — free up space first",
+                                           comment: "Tooltip on a disabled catalog Install button while the Mac is too low on storage to download and install it.") : Text(verbatim: ""))
         }
     }
 }
@@ -1235,12 +1238,15 @@ private struct ItemDetailView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
         } else {
+            let diskBlocked = item.installedVersion == nil && vm.updateBlockedByDisk(item.id)
             Button(item.installedVersion != nil ? "Installed" : "Install") {
                 vm.installLabel(item.id)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(item.installedVersion != nil)
+            .disabled(item.installedVersion != nil || diskBlocked)
+            .help(diskBlocked ? Text("Not enough storage to install this app — free up space first",
+                                           comment: "Tooltip on a disabled catalog Install button while the Mac is too low on storage to download and install it.") : Text(verbatim: ""))
             .keyboardShortcut(.init("i", modifiers: [.command]))
         }
     }
@@ -2259,6 +2265,13 @@ private struct ActivityView: View {
                 if outcome.succeeded {
                     Label("Installed", systemImage: "checkmark.circle.fill")
                         .font(.caption).foregroundStyle(.green)
+                } else if outcome.lowDiskSpace == true {
+                    Label {
+                        Text("Not enough storage", comment: "Activity pane: an install the user asked for wasn't started or finished because the Mac is too low on storage.")
+                    } icon: {
+                        Image(systemName: "internaldrive")
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 } else if outcome.skipped == true {
                     Label {
                         Text("Skipped — the app was open", comment: "Activity pane: an update the user asked for wasn't installed because the app was open and wasn't quit.")
