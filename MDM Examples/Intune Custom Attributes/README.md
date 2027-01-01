@@ -31,6 +31,8 @@ No `jq`, `python3`, or other add-ons are required.
 | `tpp-patch-compliance-status.sh` | TPP - Patch Compliance Status | String | Rollup verdict (see below) |
 | `tpp-removal-candidates.sh` | TPP - Removal Candidates | Integer | App copies found for RemovalLabels and not yet removed |
 | `tpp-removal-candidate-labels.sh` | TPP - Removal Candidate Labels | String | Comma-separated RemovalLabels found on the Mac (report mode) |
+| `tpp-disk-space-status.sh` | TPP - Disk Space Status | String | Whether low disk space is holding updates back |
+| `tpp-disk-free-gb.sh` | TPP - Disk Free (GB) | Integer | Free space on the startup volume, in whole GB |
 
 ### Compliance status values
 

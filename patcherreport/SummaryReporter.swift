@@ -91,6 +91,8 @@ struct SummaryReporter {
         lines.append(String(repeating: "─", count: w))
 
         lines.append(contentsOf: DeadlineSummary(ctx, pendingItems: buildPendingItems(ctx)).tableLines())
+        lines.append(String(repeating: "─", count: w))
+        lines.append(contentsOf: DiskSummary(ctx).tableLines())
         lines.append(String(repeating: "═", count: w))
 
         return lines.joined(separator: "\n")
@@ -147,6 +149,13 @@ struct SummaryReporter {
         d["rollbackReadyLabels"] = rollback.readyLabels
         d["rollback"]            = rollback.totalsObject()
 
+        // Disk space: flat keys for `get`, plus the detail.
+        let disk = DiskSummary(ctx)
+        d["disk"]           = disk.jsonObject()
+        d["diskLowSpace"]   = disk.lowSpace
+        d["diskHeldLabels"] = disk.heldLabels
+        if let gb = disk.availableGB { d["diskAvailableGB"] = gb }
+
         return d
     }
 
@@ -178,6 +187,7 @@ struct SummaryReporter {
             ["rollbackStoreBytes", "\(rollback.storeBytes)"],
         ])
         rows.append(contentsOf: DeadlineSummary(ctx, pendingItems: buildPendingItems(ctx)).csvRows())
+        rows.append(contentsOf: DiskSummary(ctx).csvRows())
         return rows.map(csvRow).joined(separator: "\n")
     }
 }

@@ -127,6 +127,8 @@ func printUsage() {
         patcherreport get totals.deferrals --from deferrals --days 30
         patcherreport get candidateCount --from removals
         patcherreport get rollbackHeldLabels
+        patcherreport get diskLowSpace
+        patcherreport get disk.installsPaused
 
     Options:
       --json                    Output as JSON
