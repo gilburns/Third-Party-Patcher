@@ -16,6 +16,8 @@ struct SchedulerStateSnapshot {
     let firstPendingDate: Date?
     /// Timestamp of the last apply run recorded by the scheduler.
     let lastApplyDate: Date?
+    /// When the user was last notified that low disk space is holding updates back.
+    var lowDiskNotifiedDate: Date? = nil
 
     static let empty = SchedulerStateSnapshot(firstPendingDate: nil, lastApplyDate: nil)
 
@@ -33,7 +35,8 @@ struct SchedulerStateSnapshot {
         }
         return SchedulerStateSnapshot(
             firstPendingDate: date("firstPendingDate"),
-            lastApplyDate:    date("lastApplyDate")
+            lastApplyDate:    date("lastApplyDate"),
+            lowDiskNotifiedDate: date("lowDiskNotifiedDate")
         )
     }
 }
