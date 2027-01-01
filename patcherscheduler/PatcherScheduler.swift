@@ -97,11 +97,12 @@ struct PatcherScheduler {
         /// True (and logs why) when battery, disk-space or metered-network policy forbids
         /// running `phase` this cycle. Call only when the phase is otherwise due, so idle cycles
         /// don't log and the metered clock only starts when something is actually held back.
-        func blocked(_ phase: GatedPhase, _ phaseName: String) -> Bool {
+        /// `checkDisk: false` skips the disk floors, for work that checks its own space.
+        func blocked(_ phase: GatedPhase, _ phaseName: String, checkDisk: Bool = true) -> Bool {
             if blockedByBattery(phase, phaseName: phaseName) { return true }
             // Before the metered check, so a disk-blocked phase doesn't start the metered clock.
             let notifiedBefore = state.lowDiskNotifiedDate
-            let diskBlocked = blockedByDisk(phase, phaseName: phaseName, state: &state, now: now)
+            let diskBlocked = checkDisk && blockedByDisk(phase, phaseName: phaseName, state: &state, now: now)
             if state.lowDiskNotifiedDate != notifiedBefore { dirty = true }
             if diskBlocked { return true }
             let hadClock = state.meteredBlockedSince != nil
@@ -175,10 +176,12 @@ struct PatcherScheduler {
         }
         let stageRuns = (stageDue || stageCatchUpNeeded) && !blocked(.stage, "Stage")
 
-        // Self-update downloads a pkg, so it follows the stage battery / metered rules.
+        // Self-update downloads a pkg, so it follows the stage battery / metered rules, but
+        // not DiskMinimumFreeGBStage: the pkg is small, and `patcher selfUpdate` checks
+        // its own space (DiskSpace.selfUpdateBlockReason) before downloading and installing.
         let selfUpdateDue = prefs.selfUpdateEnabled && !selfUpdateInProgress
                             && shouldRunSelfUpdate(state: state, now: now)
-                            && !blocked(.stage, "Self-update")
+                            && !blocked(.stage, "Self-update", checkDisk: false)
 
         // ── Internet connectivity check ───────────────────────────────────────
         // Performed once, only when at least one phase requires the network.
