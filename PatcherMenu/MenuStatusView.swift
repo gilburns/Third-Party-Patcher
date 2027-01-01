@@ -203,10 +203,13 @@ struct MenuStatusView: View {
                         vm.triggerPhase("apply")
                         dismissWindow()
                     }
-                        .disabled(!vm.hasPendingPatches)
-                        .help(vm.hasPendingPatches
-                              ? Text("Apply any staged pending updates")
-                              : Text("No staged updates — run Download first"))
+                        .disabled(!vm.hasPendingPatches || vm.installsBlockedByDisk)
+                        .help(!vm.hasPendingPatches
+                              ? Text("No staged updates — run Download first")
+                              : vm.installsBlockedByDisk
+                                ? Text("Not enough storage to install updates — free up space first",
+                                   comment: "Tooltip on a disabled Apply item or button while the Mac is too low on storage to install updates.")
+                                : Text("Apply any staged pending updates"))
                     if vm.preferences.showMenuDownloadAction
                         || vm.preferences.showMenuCheckAction
                         || vm.preferences.showMenuScanAction {

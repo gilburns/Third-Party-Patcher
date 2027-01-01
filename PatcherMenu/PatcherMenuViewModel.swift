@@ -354,6 +354,11 @@ final class PatcherMenuViewModel: ObservableObject {
         DiskOnDemand.blocksDownloads(disk: diskSpace, stageFloorGB: preferences.diskMinimumFreeGBStage)
     }
 
+    /// True when low space would stop an Apply pending updates run from installing anything.
+    var installsBlockedByDisk: Bool {
+        DiskOnDemand.blocksInstalls(disk: diskSpace, applyFloorGB: preferences.diskMinimumFreeGBApply)
+    }
+
     /// True when installing `label` now would only be skipped for low space.
     func updateBlockedByDisk(_ label: String) -> Bool {
         DiskOnDemand.blocksUpdate(label: label, staged: stagedPatches.contains { $0.id == label },

@@ -1015,7 +1015,10 @@ struct DiskSpaceTests {
         #expect(!blocks("zoom", staged: false, ok))
         #expect(!blocks("xcode", staged: false, ok))          // 12 + 5 reserve fits in 20
         #expect(blocks("xcode", staged: false, DiskSpace(availableBytes: 16 * gb)))
-        #expect(!blocks("zoom", staged: true, low))           // installs have no floor on demand
+        #expect(!blocks("zoom", staged: true, low))           // above the apply floor
+        #expect(blocks("zoom", staged: true, DiskSpace(availableBytes: 4 * gb)))    // below it
+        #expect(DiskOnDemand.blocksInstalls(disk: DiskSpace(availableBytes: 4 * gb), applyFloorGB: 5))
+        #expect(!DiskOnDemand.blocksInstalls(disk: low, applyFloorGB: 5))
         #expect(blocks("photoshop", staged: true, low))       // 12 + 2 reserve doesn't fit in 11
     }
 
@@ -1032,7 +1035,7 @@ struct DiskPreferenceTests {
 
     @Test func defaults() {
         let p = Preferences(testPrefs: [:])
-        #expect(p.diskMinimumFreeGBStage == 15)
+        #expect(p.diskMinimumFreeGBStage == 10)
         #expect(p.diskMinimumFreeGBApply == 5)
         #expect(p.diskLowSpaceNotifyUser)
         #expect(p.diskLowSpaceNotifyIntervalDays == 3)

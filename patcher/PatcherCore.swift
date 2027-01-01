@@ -1985,6 +1985,26 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
     detachStalePatcherMounts()
 
     let prefs = Preferences()
+
+    // Below DiskMinimumFreeGBApply, nothing is installed, on demand included (the
+    // scheduler already holds a scheduled apply back). Kept rollback installers that can
+    // be downloaded again go first. A rollback ignores the floor.
+    if !rollbackMode, let disk = DiskSpace.current(),
+       disk.isBelow(floorGB: prefs.diskMinimumFreeGBApply) {
+        let floor = prefs.diskMinimumFreeGBApply
+        let result = RollbackStore.reclaimSpace(
+            disk: disk, sparing: Set(prefs.rollbackHoldConfigured),
+            latestVersion: { discoveredPlist(for: $0)?["appNewVersion"] as? String },
+            while: { $0.isBelow(floorGB: floor) })
+        for r in result.reclaimed where r.error == nil {
+            Logger.log("💾 Low disk space — deleted the kept \(r.eviction.label) v\(r.eviction.version) rollback installer (\(formattedBytes(r.eviction.bytes))); it can be downloaded again.")
+        }
+        if let reason = result.disk.blockReason(for: .apply, stageFloorGB: 0, applyFloorGB: floor) {
+            Logger.log("💾 Apply skipped — \(reason). Free up space to install updates.")
+            return
+        }
+    }
+
     // Labels in RollbackHold, or rolled back and held, are left to the rollback pass.
     let heldLabels: Set<String> = rollbackMode ? [] : rollbackHeldLabels(prefs: prefs)
 
