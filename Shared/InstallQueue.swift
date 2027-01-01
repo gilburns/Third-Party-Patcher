@@ -29,6 +29,8 @@ struct InstallQueue: Codable, Equatable {
         /// The update wasn't installed because the app was open and the user chose not
         /// to quit it (or couldn't be asked). Not a failure.
         var skipped: Bool? = nil
+        /// The update wasn't installed because the Mac was too low on storage. Not a failure.
+        var lowDiskSpace: Bool? = nil
     }
 
     /// Labels waiting to run, oldest first.
@@ -84,10 +86,12 @@ struct InstallQueue: Codable, Equatable {
     }
 
     /// Records how an install ended.
-    static func recordOutcome(label: String, succeeded: Bool, skipped: Bool = false, at date: Date = Date()) {
+    static func recordOutcome(label: String, succeeded: Bool, skipped: Bool = false,
+                              lowDiskSpace: Bool = false, at date: Date = Date()) {
         mutate { queue in
             queue.finished.append(Outcome(label: label, succeeded: succeeded, finishedAt: date,
-                                          skipped: skipped ? true : nil))
+                                          skipped: skipped ? true : nil,
+                                          lowDiskSpace: lowDiskSpace ? true : nil))
             if queue.finished.count > finishedLimit {
                 queue.finished.removeFirst(queue.finished.count - finishedLimit)
             }

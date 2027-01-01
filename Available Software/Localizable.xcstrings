@@ -120,6 +120,33 @@
         }
       }
     },
+    "Downloads and installs paused" : {
+      "comment" : "Low-storage banner title: updates are neither downloaded nor installed because the disk is nearly full."
+    },
+    "Downloads paused" : {
+      "comment" : "Low-storage banner title: updates are not downloaded because the disk is nearly full."
+    },
+    "Installs paused" : {
+      "comment" : "Low-storage banner title: downloaded updates are not installed because the disk is nearly full."
+    },
+    "Open Storage Settings" : {
+      "comment" : "Low-storage banner button: opens the Storage pane of System Settings, where the user can free up disk space."
+    },
+    "Some updates paused" : {
+      "comment" : "Low-storage banner title: a few updates are too big for the disk space left; the rest still download and install."
+    },
+    "There isn't enough storage to update %@ (%@ available). Free up space to continue." : {
+      "comment" : "Low-storage banner detail. First %@ = the apps whose updates don't fit, such as “Xcode and Photoshop”; second %@ = the free disk space, such as “8.2 GB”."
+    },
+    "This Mac is low on storage (%@ available). Free up space to continue." : {
+      "comment" : "Low-storage banner detail. %@ = the free disk space, already formatted such as “8.2 GB”."
+    },
+    "Not enough storage" : {
+      "comment" : "Activity pane: an install the user asked for wasn't started or finished because the Mac is too low on storage."
+    },
+    "Not enough storage to install this app — free up space first" : {
+      "comment" : "Tooltip on a disabled catalog Install button while the Mac is too low on storage to download and install it."
+    },
     "Not enough storage for this update — free up space first" : {
       "comment" : "Tooltip on a disabled install button while the Mac is too low on storage for that update."
     },

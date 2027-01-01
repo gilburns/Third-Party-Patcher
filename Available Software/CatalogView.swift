@@ -213,10 +213,7 @@ struct CatalogView: View {
         }
     }
 
-    private var hasDetectedUpdates: Bool {
-        let stagedIDs = Set(vm.stagedPatches.map { $0.id })
-        return vm.managedApps.contains { $0.updateStatus == "updateRequired" && !stagedIDs.contains($0.id) && !$0.isStageSkipped }
-    }
+    private var hasDetectedUpdates: Bool { !vm.pendingDownloadApps.isEmpty }
 
     private var runNowMenu: some View {
         Menu {
@@ -339,6 +336,12 @@ struct CatalogView: View {
                 let barHeight = geo.safeAreaInsets.top
                 VStack(spacing: 0) {
                     Divider()
+                    // Above every pane and details page, so it stays in view while the
+                    // user moves around.
+                    if let pause = vm.diskPause {
+                        DiskSpaceBanner(pause: pause, heldApps: vm.diskPauseAppNames(pause.heldLabels))
+                        Divider()
+                    }
                     if catalog.items.isEmpty && isInCatalogMode {
                         if catalog.isLoading { loadingState } else { emptyState }
                     } else {
@@ -662,9 +665,7 @@ struct CatalogView: View {
                                        onBack: { selectedManagedApp = nil })
                         .environmentObject(vm)
                 } else {
-                    let stagedIDs = Set(vm.stagedPatches.map { $0.id })
-                    let pending = vm.managedApps.filter { $0.updateStatus == "updateRequired" && !stagedIDs.contains($0.id) && !$0.isStageSkipped }
-                    PendingDownloadsGrid(apps: pending, onSelect: { selectedManagedApp = $0 })
+                    PendingDownloadsGrid(apps: vm.pendingDownloadApps, onSelect: { selectedManagedApp = $0 })
                         .environmentObject(vm)
                 }
             case .managedSoftware:
@@ -954,13 +955,16 @@ private struct CatalogGridItem: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {
+            let diskBlocked = item.installedVersion == nil && vm.updateBlockedByDisk(item.id)
             Button(item.installedVersion != nil ? "Installed" : "Install") {
                 vm.installLabel(item.id)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
             .foregroundStyle(.blue, .blue)
-            .disabled(item.installedVersion != nil)
+            .disabled(item.installedVersion != nil || diskBlocked)
+            .help(diskBlocked ? Text("Not enough storage to install this app — free up space first",
+                                           comment: "Tooltip on a disabled catalog Install button while the Mac is too low on storage to download and install it.") : Text(verbatim: ""))
         }
     }
 }
@@ -1235,12 +1239,15 @@ private struct ItemDetailView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
         } else {
+            let diskBlocked = item.installedVersion == nil && vm.updateBlockedByDisk(item.id)
             Button(item.installedVersion != nil ? "Installed" : "Install") {
                 vm.installLabel(item.id)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(item.installedVersion != nil)
+            .disabled(item.installedVersion != nil || diskBlocked)
+            .help(diskBlocked ? Text("Not enough storage to install this app — free up space first",
+                                           comment: "Tooltip on a disabled catalog Install button while the Mac is too low on storage to download and install it.") : Text(verbatim: ""))
             .keyboardShortcut(.init("i", modifiers: [.command]))
         }
     }
@@ -1349,7 +1356,9 @@ private struct PendingUpdatesGrid: View {
              Spacer()
                 Button("Apply All Updates") { vm.triggerApply() }
                     .buttonStyle(.borderedProminent).controlSize(.regular)
-                    .disabled(patches.count == 0)
+                    .disabled(patches.count == 0 || vm.installsBlockedByDisk)
+                    .help(vm.installsBlockedByDisk ? Text("Not enough storage to install updates — free up space first",
+                                   comment: "Tooltip on a disabled Apply item or button while the Mac is too low on storage to install updates.") : Text(verbatim: ""))
                     .padding(9)
                 Spacer()
                     .frame(width: 10)
@@ -1547,6 +1556,9 @@ private struct PendingDownloadsGrid: View {
                 Spacer()
                 Button("Download Now") { vm.triggerStage() }
                     .buttonStyle(.borderedProminent).controlSize(.regular)
+                    .disabled(vm.downloadsBlockedByDisk)
+                    .help(vm.downloadsBlockedByDisk ? Text("Not enough storage to download updates — free up space first",
+                               comment: "Tooltip on the disabled Download new Updates item in the Run Now menu while the Mac is too low on storage to download.") : Text(verbatim: ""))
                     .padding(9)
                 Spacer()
                     .frame(width: 10)
@@ -2259,6 +2271,13 @@ private struct ActivityView: View {
                 if outcome.succeeded {
                     Label("Installed", systemImage: "checkmark.circle.fill")
                         .font(.caption).foregroundStyle(.green)
+                } else if outcome.lowDiskSpace == true {
+                    Label {
+                        Text("Not enough storage", comment: "Activity pane: an install the user asked for wasn't started or finished because the Mac is too low on storage.")
+                    } icon: {
+                        Image(systemName: "internaldrive")
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                 } else if outcome.skipped == true {
                     Label {
                         Text("Skipped — the app was open", comment: "Activity pane: an update the user asked for wasn't installed because the app was open and wasn't quit.")

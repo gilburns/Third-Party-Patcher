@@ -1514,7 +1514,15 @@ struct PatcherScheduler {
 
     /// Installs a single label via `patcher ensure <label>`.
     func ensureLabel(_ label: String) {
+        // Low space would only stop it: not started, and not a failed self-service install
+        // (no history event, no webhook).
+        if diskBlocksOnDemand(label) {
+            Logger.log("💾 Self-service install of '\(label)' not started — \(DiskSpace.current()?.summary ?? "low disk space"). Free up space to install it.")
+            InstallQueue.recordOutcome(label: label, succeeded: false, lowDiskSpace: true)
+            return
+        }
         Logger.log("ℹ️ Self-service install: starting 'patcher ensure \(label)'")
+        let started = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         // Record intent before running so the event is captured even if patcher exits non-zero.
         recordSelfServiceInstall(label: label, date: Date())
         writeActivePhase("install", label: label, triggeredBy: "xpc")
@@ -1522,10 +1530,18 @@ struct PatcherScheduler {
         // If apply failed the staged file and metadata.json stagedTimestamp remain.
         // Clean them up so patcher doesn't treat this as a pending update on the next cycle.
         let succeeded = !cleanupFailedSelfServiceStage(label) && selfServiceInstallFound(label)
+        // Stopped for space partway (a download or install too big for the space left,
+        // or the apply floor): reported as such, not as a failed install.
+        let heldForSpace = !succeeded && stoppedForDiskSpace(label, since: started)
         // Outcome first, then clear the phase, so the Activity pane never shows the
         // install in neither place.
-        InstallQueue.recordOutcome(label: label, succeeded: succeeded)
+        InstallQueue.recordOutcome(label: label, succeeded: succeeded, lowDiskSpace: heldForSpace)
         clearActivePhase()
+        if heldForSpace {
+            Logger.log("💾 Self-service install of '\(label)' stopped — not enough storage. Free up space to install it.")
+            runPostApplyCommandIfDue()
+            return
+        }
         sendSelfServiceWebhook(label: label, prefs: prefs)
         runPostApplyCommandIfDue()
         if succeeded {
@@ -1541,6 +1557,11 @@ struct PatcherScheduler {
     /// Unlike `ensureLabel` it is an ordinary update: no self-service history event or
     /// webhook, and a failed install keeps its staged installer for the next apply.
     func updateLabelNow(_ label: String) {
+        if diskBlocksOnDemand(label) {
+            Logger.log("💾 Update now for '\(label)' not started — \(DiskSpace.current()?.summary ?? "low disk space"). Free up space to install it.")
+            InstallQueue.recordOutcome(label: label, succeeded: false, lowDiskSpace: true)
+            return
+        }
         Logger.log("ℹ️ Update now: starting 'patcher ensure \(label) --user-initiated'")
         // History dates are stored to the second; round down so this run's events count.
         let started = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
@@ -1557,7 +1578,8 @@ struct PatcherScheduler {
             LabelHistoryEvent.EventType.blockingProcessOtherUser,
         ]
         let skipped = !applied && events.contains { skippedTypes.contains($0.type) }
-        InstallQueue.recordOutcome(label: label, succeeded: applied, skipped: skipped)
+        let heldForSpace = !applied && !skipped && stoppedForDiskSpace(label, since: started)
+        InstallQueue.recordOutcome(label: label, succeeded: applied, skipped: skipped, lowDiskSpace: heldForSpace)
         clearActivePhase()
 
         var state = SchedulerState.load()
@@ -1579,9 +1601,31 @@ struct PatcherScheduler {
             Logger.log("✅ Update now complete for label '\(label)'")
         } else if skipped {
             Logger.log("⏭️ Update now for label '\(label)' skipped — the app was open.")
+        } else if heldForSpace {
+            Logger.log("💾 Update now for label '\(label)' stopped — not enough storage.")
         } else {
             Logger.log("⚠️ Update now for label '\(label)' finished without installing.")
         }
+    }
+
+    /// True when low space would only stop installing `label` now: the same check that
+    /// disables the buttons in PatcherMenu and Available Software.
+    private func diskBlocksOnDemand(_ label: String) -> Bool {
+        DiskOnDemand.blocksUpdate(label: label, staged: stagedLabels().contains(label),
+                                  disk: DiskSpace.current(), held: DiskHeldItems.load(),
+                                  stageFloorGB: prefs.diskMinimumFreeGBStage,
+                                  applyFloorGB: prefs.diskMinimumFreeGBApply)
+    }
+
+    /// True when a `patcher ensure` run that began at `start` was stopped for space: it
+    /// held the label back as too big (disk_held.json), or space is now below a floor
+    /// that stops downloads or installs.
+    private func stoppedForDiskSpace(_ label: String, since start: Date) -> Bool {
+        let held = DiskHeldItems.load()
+        if let item = held.stage[label] ?? held.apply[label], item.date >= start { return true }
+        guard let disk = DiskSpace.current() else { return false }
+        return disk.isBelow(floorGB: prefs.diskMinimumFreeGBApply)
+            || (!stagedLabels().contains(label) && disk.isBelow(floorGB: prefs.diskMinimumFreeGBStage))
     }
 
     /// Whether `patcher ensure` left the label installed. The apply phase records an

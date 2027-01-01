@@ -1289,3 +1289,18 @@ struct StageCandidatesTests {
         #expect(labels == [plain, newer])
     }
 }
+
+struct InstallOutcomeTests {
+
+    @Test func lowDiskSpaceIsRecordedAndOlderOutcomesStillDecode() throws {
+        let label = "test-\(UUID().uuidString)"
+        InstallQueue.recordOutcome(label: label, succeeded: false, lowDiskSpace: true)
+        let outcome = try #require(InstallQueue.load().finished.last { $0.label == label })
+        #expect(outcome.lowDiskSpace == true && outcome.skipped == nil && !outcome.succeeded)
+
+        let old = Data(#"{"label":"x","succeeded":false,"finishedAt":"2026-12-31T00:00:00Z"}"#.utf8)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        #expect(try decoder.decode(InstallQueue.Outcome.self, from: old).lowDiskSpace == nil)
+    }
+}
