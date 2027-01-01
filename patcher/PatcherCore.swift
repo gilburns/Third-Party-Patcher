@@ -7,6 +7,7 @@
 
 import Foundation
 import ArgumentParser
+import Security
 import IOKit.pwr_mgt
 
 /// Set by the SIGTERM handler (main.swift) and checked between installations in the
@@ -680,6 +681,7 @@ private func lightScanDetectInstall(plist: [String: Any], label: String) -> Stri
     let name       = plist["name"]       as? String ?? ""
     let versionKey = plist["versionKey"] as? String
     let targetDir  = plist["targetDir"]  as? String
+    let type       = plist["type"]       as? String ?? ""
 
     if !packageID.isEmpty {
         return getPackageVersion(packageID: packageID)
@@ -687,7 +689,8 @@ private func lightScanDetectInstall(plist: [String: Any], label: String) -> Stri
     let appWithExtension = appName.isEmpty ? "\(name).app" : appName
     return getApplicationVersion(appWithExtension: appWithExtension,
                                   versionKey: versionKey,
-                                  targetDir: targetDir)?.first?.version
+                                  targetDir: targetDir,
+                                  expectedTeamID: isPkgInstallerType(type) ? nil : plist["expectedTeamID"] as? String)?.first?.version
 }
 
 // MARK: - Scan Single Label (used by EnsureTool and Light Scan)
@@ -1426,7 +1429,8 @@ func processScriptData(_ jsonDict: [String: Any], forceInstall: Bool = false, by
                 appWithExtension = name + ".app"
             }
             Logger.log("🔍 Checking for updates for: \(appWithExtension)...")
-            let installs = getApplicationVersion(appWithExtension: appWithExtension, versionKey: versionKey, targetDir: targetDir)
+            let installs = getApplicationVersion(appWithExtension: appWithExtension, versionKey: versionKey, targetDir: targetDir,
+                                                 expectedTeamID: isPkgInstallerType(type) ? nil : expectedTeamID)
             installedVersion = installs?.first?.version
             foundInstalls = installs
         }
@@ -1736,7 +1740,16 @@ func writeScannedPlist(label: String, jsonDict: [String: Any]) {
 }
 
 
-func getApplicationVersion(appWithExtension: String, versionKey: String? = "CFBundleShortVersionString", targetDir: String? = nil, logNotFound: Bool = true) -> [FoundInstall]? {
+/// Finds the installed copies of `appWithExtension`: the label's targetDir and the standard
+/// Applications folders first, then anything else Spotlight finds.
+///
+/// `expectedTeamID`, when given, is checked against copies found only by Spotlight: a
+/// same-named bundle elsewhere on disk that isn't signed by the label's team is another app
+/// (a dev build, a different vendor's app) and must not be reported or installed over. The
+/// standard locations are not checked — they are where the label installs anyway, and a
+/// vendor that changed Team ID would otherwise stop being patched. Pass nil for pkg types,
+/// whose Team ID is the package signer's, not necessarily the app's.
+func getApplicationVersion(appWithExtension: String, versionKey: String? = "CFBundleShortVersionString", targetDir: String? = nil, expectedTeamID: String? = nil, logNotFound: Bool = true) -> [FoundInstall]? {
     let fileManager = FileManager.default
     let keyToCheck = versionKey?.isEmpty == false ? versionKey! : "CFBundleShortVersionString"
     let ignoreExternalVolumes = Preferences().ignoreAppsOnExternalVolumes
@@ -1784,6 +1797,14 @@ func getApplicationVersion(appWithExtension: String, versionKey: String? = "CFBu
             continue
         }
 
+        if let expectedTeamID, !expectedTeamID.isEmpty {
+            let teamID = bundleTeamID(path: appPath)
+            guard teamID == expectedTeamID else {
+                Logger.log("🚫 \(appWithExtension) at \(appPath) is signed by \(teamID ?? "no Team ID"), not \(expectedTeamID) — skipping")
+                continue
+            }
+        }
+
         Logger.log("✅ Found \(appWithExtension) via mdfind at \(appPath)")
 
         let infoPlistPath = "\(appPath)/Contents/Info.plist"
@@ -1802,6 +1823,31 @@ func getApplicationVersion(appWithExtension: String, versionKey: String? = "CFBu
     }
 
     return found
+}
+
+/// The Team ID a bundle (or other code) is signed with, or nil when it is unsigned or
+/// Apple-platform signed. Reads the signature only; it does not validate it.
+func bundleTeamID(path: String) -> String? {
+    var staticCode: SecStaticCode?
+    guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &staticCode) == errSecSuccess,
+          let staticCode else { return nil }
+    return staticCodeTeamID(staticCode)
+}
+
+/// The Team ID in a static code object's signing information, or nil when there is none.
+func staticCodeTeamID(_ staticCode: SecStaticCode) -> String? {
+    var signingInfo: CFDictionary?
+    guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation),
+                                        &signingInfo) == errSecSuccess,
+          let teamID = (signingInfo as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
+          !teamID.isEmpty else { return nil }
+    return teamID
+}
+
+/// Whether an Installomator type installs through a package, whose expectedTeamID is the
+/// package signer's rather than the app's.
+func isPkgInstallerType(_ type: String) -> Bool {
+    ["pkg", "pkgInZip", "pkgInDmg", "pkgInDmgInZip"].contains(type)
 }
 
 func runMdfind(appWithExtension: String, ignoreExternalVolumes: Bool = false) -> [String] {
@@ -2303,7 +2349,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
             // still exists. If all paths are gone the app was removed by the user — skip
             // and discard the staged file so it is not applied on future runs either.
             // Pkg-based types are exempt: their installers run regardless of app presence.
-            let isPkgBased = ["pkg", "pkgInZip", "pkgInDmg", "pkgInDmgInZip"].contains(type)
+            let isPkgBased = isPkgInstallerType(type)
             if !isPkgBased, !foundInstalls.isEmpty {
                 let anyPathExists = foundInstalls.contains { install in
                     guard let path = install["path"] as? String else { return false }
@@ -2682,6 +2728,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                     }
                     let versionKey = plist["versionKey"] as? String
                     if let freshInstalls = getApplicationVersion(appWithExtension: appWithExtension, versionKey: versionKey,
+                                                                 expectedTeamID: isPkgBased ? nil : plist["expectedTeamID"] as? String,
                                                                  logNotFound: !isPkgBased),
                        !freshInstalls.isEmpty {
                         let installDicts = freshInstalls.map {

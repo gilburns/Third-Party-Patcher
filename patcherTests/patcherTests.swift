@@ -1232,3 +1232,26 @@ struct PackageInstallsSelfTests {
         }
     }
 }
+
+// MARK: - Install discovery Team ID check
+
+struct DiscoveryTeamIDTests {
+
+    @Test func pkgTypesAreRecognized() {
+        for type in ["pkg", "pkgInZip", "pkgInDmg", "pkgInDmgInZip"] {
+            #expect(isPkgInstallerType(type))
+        }
+        for type in ["dmg", "zip", "tbz", "appInDmgInZip", ""] {
+            #expect(!isPkgInstallerType(type))
+        }
+    }
+
+    @Test func appleSignedAppHasNoTeamID() {
+        // Apple's own apps are platform signed, without a Team ID, so they match no label.
+        #expect(bundleTeamID(path: "/System/Applications/Calculator.app") == nil)
+    }
+
+    @Test func missingBundleHasNoTeamID() {
+        #expect(bundleTeamID(path: "/nonexistent/Nothing.app") == nil)
+    }
+}
