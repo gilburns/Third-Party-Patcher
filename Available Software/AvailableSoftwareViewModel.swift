@@ -139,11 +139,17 @@ final class AvailableSoftwareViewModel: ObservableObject {
     private var configDirFD: Int32 = -1
     private var appliedIconPath: String? // icon path last applied to the Dock/Finder
     private var launchObserver: NSObjectProtocol?
+    /// Re-reads free space every minute, as PatcherMenu does, so the low-storage banner
+    /// and the buttons it disables follow the disk between data reloads.
+    private var diskTimer: Timer?
     
     init() {
         appliedIconPath = Preferences().customAppIconPath
         startConfigDirWatch()
         loadMySoftwareData()
+        diskTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshDiskSpace() }
+        }
         // The view model is created during launch; AppKit resets the Dock tile when
         // launching finishes, wiping a badge set here. Re-apply it once launch completes.
         launchObserver = NotificationCenter.default.addObserver(
@@ -473,6 +479,49 @@ final class AvailableSoftwareViewModel: ObservableObject {
     }
     
     // MARK: - Disk space
+
+    /// Reads free space and the held-back list again, publishing only what changed.
+    func refreshDiskSpace() {
+        let disk = DiskSpace.current()
+        if disk != diskSpace { diskSpace = disk }
+        let held = DiskHeldItems.load()
+        if held != diskHeld { diskHeld = held }
+    }
+
+    /// Updates waiting to download: needing an update, not staged, and not skipped by stage.
+    var pendingDownloadApps: [ManagedApp] {
+        let stagedIDs = Set(stagedPatches.map(\.id))
+        return managedApps.filter { $0.updateStatus == "updateRequired" && !stagedIDs.contains($0.id) && !$0.isStageSkipped }
+    }
+
+    /// What the low-storage banner says, or nil when low space isn't holding anything back.
+    /// Unlike PatcherMenu, installs count whenever one is downloaded, monthly patch day or
+    /// not: the banner is about what the user can start from here, and below the apply
+    /// floor Apply is disabled.
+    var diskPause: DiskPause? {
+        let downloads = Set(pendingDownloadApps.map(\.id))
+        let installs  = Set(stagedPatches.map(\.id))
+        return DiskPause.evaluate(
+            disk: diskSpace,
+            stageFloorGB: preferences.diskMinimumFreeGBStage,
+            applyFloorGB: preferences.diskMinimumFreeGBApply,
+            hasUpdatesToDownload: !downloads.isEmpty,
+            hasUpdatesToInstall: !installs.isEmpty,
+            held: diskHeld,
+            pendingDownloads: downloads,
+            pendingInstalls: installs,
+            pendingRollbacks: Set(preferences.rollbackHoldConfigured)
+        )
+    }
+
+    /// Display names for the banner's held-back labels, in its order.
+    func diskPauseAppNames(_ labels: [String]) -> [String] {
+        labels.map { label in
+            stagedPatches.first { $0.id == label }?.displayName
+                ?? managedApps.first { $0.id == label }?.displayName
+                ?? label
+        }
+    }
 
     /// True when low space would stop a Download new Updates run before its first download.
     var downloadsBlockedByDisk: Bool {
