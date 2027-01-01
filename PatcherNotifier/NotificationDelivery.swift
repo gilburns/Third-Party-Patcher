@@ -117,20 +117,21 @@ final class NotificationDelivery {
             content.categoryIdentifier = category
         }
         if let iconPath = event.iconPath,
-           let attachment = iconAttachment(for: iconPath, eventID: event.id) {
+           let attachment = iconAttachment(for: iconPath, label: event.label, eventID: event.id) {
             content.attachments = [attachment]
         }
         // Reusing an identifier replaces the notification already on screen.
         return UNNotificationRequest(identifier: event.notificationID, content: content, trigger: nil)
     }
 
-    /// Renders an app bundle's icon (or an image file) to a PNG attachment.
+    /// Renders an app bundle's icon (or an image file) to a PNG attachment. A generic
+    /// app icon falls back as in the dialogs (IconLoader.appIcon).
     /// UNNotificationAttachment moves the file into the notification store, so it is
     /// written to a per-event temp file.
-    private func iconAttachment(for path: String, eventID: String) -> UNNotificationAttachment? {
+    private func iconAttachment(for path: String, label: String?, eventID: String) -> UNNotificationAttachment? {
         guard FileManager.default.fileExists(atPath: path) else { return nil }
         let image = path.hasSuffix(".app")
-            ? NSWorkspace.shared.icon(forFile: path)
+            ? IconLoader.appIcon(atPath: path, label: label)
             : NSImage(contentsOfFile: path)
         guard let image, let png = pngData(from: image, pixels: 256) else { return nil }
 
