@@ -968,6 +968,16 @@ struct DiskSpaceTests {
         #expect(DiskSpace(availableBytes: 2 * gb + 50 * mb).selfUpdateBlockReason(pkgBytes: 40 * mb) != nil)
     }
 
+    @Test func otherDriveCopyNeedsTwiceTheAppFreeThere() {
+        #expect(DiskSpace.otherDriveCopyNeed(appBytes: gb) == 2 * gb)
+        // Far below both floors, but the floors don't apply to another drive.
+        #expect(DiskSpace(availableBytes: 2 * gb).fitsOtherDriveCopy(appBytes: gb))
+        #expect(!DiskSpace(availableBytes: 2 * gb - 1).fitsOtherDriveCopy(appBytes: gb))
+        #expect(DiskSpace.isOnOtherDrive("/Volumes/Work/Applications/Foo.app"))
+        #expect(!DiskSpace.isOnOtherDrive("/Applications/Foo.app"))
+        #expect(!DiskSpace.isOnOtherDrive("/Users/gil/Applications/Foo.app"))
+    }
+
     @Test func onlyItemsThatStillDontFitAreHeld() {
         let held = DiskHeldItems(stage: ["xcode": item(12), "zoom": item(1)], apply: ["photoshop": item(12)])
         let disk = DiskSpace(availableBytes: 15 * gb)

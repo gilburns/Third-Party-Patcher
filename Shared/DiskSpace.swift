@@ -94,6 +94,27 @@ nonisolated struct DiskSpace: Equatable {
     /// Space an install must leave free.
     static let applyReserveBytes: Int64 = outOfSpaceBytes
 
+    // MARK: Other drives
+
+    /// Space an app copy to a drive under /Volumes must find free there, before the old
+    /// copy is deleted: twice the new app. The download and expansion happen on the
+    /// internal drive, so only the app itself lands on the other drive, and deleting the
+    /// old copy (about the same size) frees roughly one more app's worth before the copy.
+    /// That drive's space doesn't count toward DiskMinimumFreeGBStage/Apply.
+    static func otherDriveCopyNeed(appBytes: Int64) -> Int64 {
+        appBytes * 2
+    }
+
+    /// True when a copy of an app of `appBytes` may go to this drive.
+    func fitsOtherDriveCopy(appBytes: Int64) -> Bool {
+        availableBytes >= Self.otherDriveCopyNeed(appBytes: appBytes)
+    }
+
+    /// True for an install target on a drive under /Volumes rather than the startup disk.
+    static func isOnOtherDrive(_ path: String) -> Bool {
+        path.hasPrefix("/Volumes/")
+    }
+
     // MARK: Self-update
 
     /// Why a self-update should be skipped for lack of space, or nil when it may go on.

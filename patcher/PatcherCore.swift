@@ -2345,6 +2345,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
             let cliInstaller = plist["CLIInstaller"] as? String
             let useCLI = !(cliInstaller?.isEmpty ?? true)
             var resolvedTargets: [String] = []
+            let appCopies = AppCopyResults()
             var resolvedToDelete: [String] = []
             if !isPkgBased, !useCLI {
                 let (targets, toDelete) = resolveInstallTargets(
@@ -2613,11 +2614,25 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                     installerTool: installerTool,
                     cliArguments: cliArguments,
                     updateToolRunAsCurrentUser: updateToolRunAsCurrentUser,
-                    label: label
+                    label: label,
+                    copies: appCopies
                 )
             }
 
             if let previousProgress { LiveProgress.pop(restoring: previousProgress) }
+
+            // Every target was on another drive without room for the copy: the update
+            // waits, like one too big for the startup disk. Not a failure; the staged file
+            // is kept, and the app there is untouched, so reopen it if it was quit.
+            if !success, appCopies.onlySkippedForSpace {
+                Logger.log("💾 \(label) — skipping, no room on \(appCopies.skippedForSpace.joined(separator: ", "))")
+                dialog?.setSkipped(item: dialogItem, reason: .lowDiskSpace)
+                skippedCount += 1
+                if shouldRelaunchBlockedApp, let uid = dialog?.promptUID ?? consoleUserUID {
+                    relaunchApp(foundInstalls: foundInstalls, uid: uid)
+                }
+                continue
+            }
 
             if success, rollbackMode {
                 try? fileManager.removeItem(at: stagedFileURL)   // the clone; the store keeps its copy
@@ -2981,7 +2996,8 @@ private func installAppFromStagedFile(
     installerTool: String?,
     cliArguments: String?,
     updateToolRunAsCurrentUser: Bool = false,
-    label: String
+    label: String,
+    copies: AppCopyResults = AppCopyResults()
 ) -> Bool {
     // Delete /Users/ originals first (convert case; no-op when CLI installer is used)
     for path in toDelete {
@@ -3001,7 +3017,7 @@ private func installAppFromStagedFile(
             if useCLI {
                 return runCLIInstaller(cliInstaller: cliInstaller!, installerTool: installerTool, cliArguments: cliArguments, in: mountPoint, label: label, runAsCurrentUser: updateToolRunAsCurrentUser)
             }
-            return findAndInstallApp(in: mountPoint, appName: appName, name: name, targets: targets, label: label)
+            return findAndInstallApp(in: mountPoint, appName: appName, name: name, targets: targets, label: label, copies: copies)
         } ?? false
 
     case "zip":
@@ -3012,7 +3028,7 @@ private func installAppFromStagedFile(
             if useCLI {
                 return runCLIInstaller(cliInstaller: cliInstaller!, installerTool: installerTool, cliArguments: cliArguments, in: tempDir, label: label, runAsCurrentUser: updateToolRunAsCurrentUser)
             }
-            return findAndInstallApp(in: tempDir, appName: appName, name: name, targets: targets, label: label)
+            return findAndInstallApp(in: tempDir, appName: appName, name: name, targets: targets, label: label, copies: copies)
         } ?? false
 
     case "tbz":
@@ -3023,7 +3039,7 @@ private func installAppFromStagedFile(
             if useCLI {
                 return runCLIInstaller(cliInstaller: cliInstaller!, installerTool: installerTool, cliArguments: cliArguments, in: tempDir, label: label, runAsCurrentUser: updateToolRunAsCurrentUser)
             }
-            return findAndInstallApp(in: tempDir, appName: appName, name: name, targets: targets, label: label)
+            return findAndInstallApp(in: tempDir, appName: appName, name: name, targets: targets, label: label, copies: copies)
         } ?? false
 
     case "appInDmgInZip":
@@ -3039,7 +3055,7 @@ private func installAppFromStagedFile(
                 if useCLI {
                     return runCLIInstaller(cliInstaller: cliInstaller!, installerTool: installerTool, cliArguments: cliArguments, in: mountPoint, label: label, runAsCurrentUser: updateToolRunAsCurrentUser)
                 }
-                return findAndInstallApp(in: mountPoint, appName: appName, name: name, targets: targets, label: label)
+                return findAndInstallApp(in: mountPoint, appName: appName, name: name, targets: targets, label: label, copies: copies)
             } ?? false
         } ?? false
 
@@ -3050,8 +3066,25 @@ private func installAppFromStagedFile(
 }
 
 
-/// Finds the .app bundle in a directory and installs it to each target path.
-private func findAndInstallApp(in directory: String, appName: String?, name: String?, targets: [String], label: String) -> Bool {
+/// What happened to each install target of one app-based install.
+final class AppCopyResults {
+    var installed: [String] = []
+    var failed: [String] = []
+    /// Targets on another drive skipped because the copy wouldn't fit there.
+    var skippedForSpace: [String] = []
+
+    /// True when the only targets not installed were skipped for space on another drive
+    /// and none was installed: the update waits, it didn't fail.
+    var onlySkippedForSpace: Bool {
+        installed.isEmpty && failed.isEmpty && !skippedForSpace.isEmpty
+    }
+}
+
+/// Finds the .app bundle in a directory and installs it to each target path. A target on
+/// another drive without room for the copy is skipped, not failed, so a full external
+/// drive never holds back the copy on the startup disk.
+private func findAndInstallApp(in directory: String, appName: String?, name: String?, targets: [String], label: String,
+                               copies: AppCopyResults = AppCopyResults()) -> Bool {
     let appPath: String?
     if let appName, !appName.isEmpty {
         let target = appName.hasSuffix(".app") ? appName : "\(appName).app"
@@ -3068,17 +3101,31 @@ private func findAndInstallApp(in directory: String, appName: String?, name: Str
     }
     Logger.log("   Source: \(sourceApp)")
 
-    var allSucceeded = true
+    // Measured once, only when a target is on another drive. The app is already
+    // expanded (or mounted), so this is its real size, not an estimate.
+    var appBytes: Int64?
     for target in targets {
+        if DiskSpace.isOnOtherDrive(target) {
+            let bytes = appBytes ?? fileSizes(in: sourceApp).values.reduce(0, +)
+            appBytes = bytes
+            let drive = URL(fileURLWithPath: target).deletingLastPathComponent()
+            if let disk = DiskSpace.current(at: drive), !disk.fitsOtherDriveCopy(appBytes: bytes) {
+                let need = DiskSpace.otherDriveCopyNeed(appBytes: bytes)
+                Logger.log("💾 Skipping \(target) — the copy needs about \(formattedBytes(need)) free on that drive (\(disk.summary)). The app there is left as it is.")
+                copies.skippedForSpace.append(target)
+                continue
+            }
+        }
         if copyApp(from: sourceApp, to: target, label: label) {
             Logger.log("✅ Installed to: \(target)")
             clearQuarantineIfPresent(at: target, label: label)
+            copies.installed.append(target)
         } else {
             Logger.log("❌ Failed to install to: \(target)")
-            allSucceeded = false
+            copies.failed.append(target)
         }
     }
-    return allSucceeded
+    return copies.failed.isEmpty && !copies.onlySkippedForSpace
 }
 
 
