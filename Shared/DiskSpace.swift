@@ -94,6 +94,24 @@ nonisolated struct DiskSpace: Equatable {
     /// Space an install must leave free.
     static let applyReserveBytes: Int64 = outOfSpaceBytes
 
+    // MARK: Self-update
+
+    /// Why a self-update should be skipped for lack of space, or nil when it may go on.
+    /// Self-update ignores DiskMinimumFreeGBStage/Apply: its package is small (tens of
+    /// MB), and a newer patcher may be the fix for whatever is filling the disk. It only
+    /// has to leave `outOfSpaceBytes` free. With `pkgBytes` nil (before the download),
+    /// only that reserve is checked; once the size is known, installing the package
+    /// (`applyNeed`) must still leave it free.
+    func selfUpdateBlockReason(pkgBytes: Int64?) -> String? {
+        let reserve = Self.outOfSpaceBytes
+        let need = pkgBytes.map { Self.applyNeed(stagedBytes: $0) } ?? 0
+        guard !fits(needBytes: need, reserveBytes: reserve) else { return nil }
+        let reserveText = ByteCountFormatter.string(fromByteCount: reserve, countStyle: .decimal)
+        guard need > 0 else { return "\(summary), below the \(reserveText) a self-update leaves free" }
+        let needText = ByteCountFormatter.string(fromByteCount: need, countStyle: .decimal)
+        return "\(summary); installing needs about \(needText) and must leave \(reserveText) free"
+    }
+
     /// True when `needBytes` can be used and still leave `reserveBytes` free.
     func fits(needBytes: Int64, reserveBytes: Int64) -> Bool {
         availableBytes - needBytes >= reserveBytes

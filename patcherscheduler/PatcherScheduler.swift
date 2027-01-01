@@ -464,7 +464,8 @@ struct PatcherScheduler {
 
         if selfUpdateRuns {
             let status = runSubcommandStatus("selfUpdate", okStatuses: [SelfUpdateExit.handedOff.rawValue,
-                                                                         SelfUpdateExit.inProgress.rawValue])
+                                                                         SelfUpdateExit.inProgress.rawValue,
+                                                                         SelfUpdateExit.lowDiskSpace.rawValue])
             if status == SelfUpdateExit.handedOff.rawValue {
                 Logger.log("🚀 Self-update handed off — the scheduler will be restarted by the installer.")
             }

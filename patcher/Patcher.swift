@@ -1002,7 +1002,7 @@ extension Patcher {
             commandName: "selfUpdate",
             abstract: "Check for a newer Third Party Patcher and hand its install to a separate launchd job.",
             discussion: """
-            Exit status: 0 up to date, 10 handed off, 11 a self-update is already in progress, 1 failed.
+            Exit status: 0 up to date, 10 handed off, 11 a self-update is already in progress, 12 skipped for low disk space, 1 failed.
             """
         )
 
