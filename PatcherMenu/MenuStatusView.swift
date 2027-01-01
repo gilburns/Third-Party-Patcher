@@ -214,10 +214,13 @@ struct MenuStatusView: View {
                     }
                     if vm.preferences.showMenuDownloadAction {
                         Button("Download new Updates") { vm.triggerPhase("stage") }
-                            .disabled(!vm.hasDetectedUpdates)
-                            .help(vm.hasDetectedUpdates
-                                  ? Text("Download and verify any available updates")
-                                  : Text("No new updates detected — run Check or Scan first"))
+                            .disabled(!vm.hasDetectedUpdates || vm.downloadsBlockedByDisk)
+                            .help(!vm.hasDetectedUpdates
+                                  ? Text("No new updates detected — run Check or Scan first")
+                                  : vm.downloadsBlockedByDisk
+                                    ? Text("Not enough storage to download updates — free up space first",
+                                           comment: "Tooltip on the disabled Download new Updates item in the Run Now menu while the Mac is too low on storage to download.")
+                                    : Text("Download and verify any available updates"))
                     }
                     if vm.preferences.showMenuCheckAction {
                         Button("Check for Updates") {
@@ -330,6 +333,8 @@ struct MenuStatusView: View {
                     )
                     .installNowButton(enabled: vm.preferences.showMenuInstallItemAction,
                                       busy: vm.isUpdatingNow(patch.id),
+                                      blockedHelp: vm.updateBlockedByDisk(patch.id) ? Text("Not enough storage for this update — free up space first",
+                                                       comment: "Tooltip on a disabled install button while the Mac is too low on storage for that update.") : nil,
                                       help: Text("Install this update now",
                                                  comment: "Tooltip on the install button next to an app in the menu bar window's Pending Updates list.")) {
                         vm.updateNow(patch.id)
@@ -627,6 +632,8 @@ struct MenuStatusView: View {
                 )
                 .installNowButton(enabled: vm.preferences.showMenuInstallItemAction,
                                   busy: vm.isUpdatingNow(patch.id),
+                                  blockedHelp: vm.updateBlockedByDisk(patch.id) ? Text("Not enough storage for this update — free up space first",
+                                                       comment: "Tooltip on a disabled install button while the Mac is too low on storage for that update.") : nil,
                                   help: Text("Download and install this update now",
                                              comment: "Tooltip on the install button next to an app in the menu bar window's Pending Downloads list.")) {
                     vm.updateNow(patch.id)
@@ -961,9 +968,11 @@ private extension View {
     /// An install-now button at the row's trailing edge, replaced by a spinner while that
     /// update is queued or installing. Like the details button, it sits outside the row's
     /// tap area.
-    func installNowButton(enabled: Bool, busy: Bool, help: Text,
+    /// `blockedHelp`, when set, disables the button and explains why.
+    func installNowButton(enabled: Bool, busy: Bool, blockedHelp: Text? = nil, help: Text,
                           action: @escaping () -> Void) -> some View {
-        modifier(InstallNowButton(enabled: enabled, busy: busy, help: help, action: action))
+        modifier(InstallNowButton(enabled: enabled, busy: busy, blockedHelp: blockedHelp,
+                                  help: help, action: action))
     }
 
     /// The row buttons (install now, details): a square version of the hover highlight the
@@ -1049,6 +1058,7 @@ private struct DetailsButton: ViewModifier {
 private struct InstallNowButton: ViewModifier {
     let enabled: Bool
     let busy: Bool
+    let blockedHelp: Text?
     let help: Text
     let action: () -> Void
 
@@ -1069,8 +1079,10 @@ private struct InstallNowButton: ViewModifier {
                             .font(.caption)
                     }
                     .rowActionButtonStyle()
-                    .help(help)
+                    .disabled(blockedHelp != nil)
+                    .help(blockedHelp ?? help)
                     .accessibilityLabel(help)
+                    .accessibilityHint(blockedHelp ?? Text(verbatim: ""))
                 }
             }
         } else {

@@ -237,6 +237,12 @@
     "No apps discovered yet — run Full Discovery Scan first" : {},
     "No new updates detected — run Check or Scan first" : {},
     "No staged updates — run Download first" : {},
+    "Not enough storage for this update — free up space first" : {
+      "comment" : "Tooltip on a disabled install button while the Mac is too low on storage for that update."
+    },
+    "Not enough storage to download updates — free up space first" : {
+      "comment" : "Tooltip on the disabled Download new Updates item in the Run Now menu while the Mac is too low on storage to download."
+    },
     "Open Available Software…" : {},
     "Open Storage Settings" : {
       "comment" : "Menu notice button: opens the Storage pane of System Settings, where the user can free up disk space."

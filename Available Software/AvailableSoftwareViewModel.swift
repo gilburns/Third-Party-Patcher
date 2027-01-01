@@ -84,6 +84,10 @@ final class AvailableSoftwareViewModel: ObservableObject {
     // MARK: - My Software data
     
     @Published var stagedPatches: [StagedPatch]  = []
+    /// Free space and the updates patcher held back for it, read with the other lists,
+    /// so buttons that would only be stopped by low space can be disabled.
+    @Published var diskSpace: DiskSpace? = DiskSpace.current()
+    @Published var diskHeld = DiskHeldItems.load()
     @Published var managedApps:   [ManagedApp]   = []
     @Published var updateHistory: [HistoryEntry] = []
     
@@ -468,12 +472,29 @@ final class AvailableSoftwareViewModel: ObservableObject {
         return try? decoder.decode(SchedulerActivitySnapshot.self, from: data)
     }
     
+    // MARK: - Disk space
+
+    /// True when low space would stop a Download new Updates run before its first download.
+    var downloadsBlockedByDisk: Bool {
+        DiskOnDemand.blocksDownloads(disk: diskSpace, stageFloorGB: preferences.diskMinimumFreeGBStage)
+    }
+
+    /// True when installing `label` now would only be skipped for low space.
+    func updateBlockedByDisk(_ label: String) -> Bool {
+        DiskOnDemand.blocksUpdate(label: label, staged: stagedPatches.contains { $0.id == label },
+                                  disk: diskSpace, held: diskHeld,
+                                  stageFloorGB: preferences.diskMinimumFreeGBStage,
+                                  applyFloorGB: preferences.diskMinimumFreeGBApply)
+    }
+
     // MARK: - My Software loaders
     
     func loadMySoftwareData() {
         checkIconChange()
         preferences      = Preferences()
         stagedPatches    = buildStagedPatches()
+        diskSpace        = DiskSpace.current()
+        diskHeld         = DiskHeldItems.load()
         managedApps      = buildManagedApps()
         hasDiscoveredApps = discoveredAppsExist()
         updateHistory    = buildUpdateHistory()

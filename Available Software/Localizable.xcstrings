@@ -120,6 +120,12 @@
         }
       }
     },
+    "Not enough storage for this update — free up space first" : {
+      "comment" : "Tooltip on a disabled install button while the Mac is too low on storage for that update."
+    },
+    "Not enough storage to download updates — free up space first" : {
+      "comment" : "Tooltip on the disabled Download new Updates item in the Run Now menu while the Mac is too low on storage to download."
+    },
     "→ %@" : {
       "comment" : "Pending update or download tile, when the installed version is unknown. %@ = the version it updates to."
     },

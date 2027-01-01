@@ -1001,6 +1001,24 @@ struct DiskSpaceTests {
         try DiskHeldItems().save()
     }
 
+    @Test func onDemandButtonsFollowWhatPatcherWouldDo() {
+        let held = DiskHeldItems(stage: ["xcode": item(12)], apply: ["photoshop": item(12)])
+        let ok = DiskSpace(availableBytes: 20 * gb), low = DiskSpace(availableBytes: 11 * gb)
+        #expect(DiskOnDemand.blocksDownloads(disk: low, stageFloorGB: 15))
+        #expect(!DiskOnDemand.blocksDownloads(disk: ok, stageFloorGB: 15))
+        #expect(!DiskOnDemand.blocksDownloads(disk: nil, stageFloorGB: 15))
+        func blocks(_ label: String, staged: Bool, _ disk: DiskSpace) -> Bool {
+            DiskOnDemand.blocksUpdate(label: label, staged: staged, disk: disk, held: held,
+                                      stageFloorGB: 15, applyFloorGB: 5)
+        }
+        #expect(blocks("zoom", staged: false, low))           // below the stage floor
+        #expect(!blocks("zoom", staged: false, ok))
+        #expect(!blocks("xcode", staged: false, ok))          // 12 + 5 reserve fits in 20
+        #expect(blocks("xcode", staged: false, DiskSpace(availableBytes: 16 * gb)))
+        #expect(!blocks("zoom", staged: true, low))           // installs have no floor on demand
+        #expect(blocks("photoshop", staged: true, low))       // 12 + 2 reserve doesn't fit in 11
+    }
+
     @Test func heldItemsRoundTripAndAnEmptyListRemovesTheFile() throws {
         let held = DiskHeldItems(stage: ["xcode": item(12)])
         try held.save()

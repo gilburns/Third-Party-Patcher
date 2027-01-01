@@ -254,3 +254,30 @@ nonisolated struct DiskPause: Equatable {
                          heldLabels: Array(Set(heldLabels)).sorted())
     }
 }
+
+// MARK: - On-demand actions
+
+/// Whether low disk space would stop an on-demand action before it does anything, so
+/// PatcherMenu and Available Software can disable its button. Mirrors patcher: a stage
+/// run stops before its first download below DiskMinimumFreeGBStage, and a single update
+/// too big for the space left is skipped. Installs of downloaded updates have no floor
+/// on demand, so only the per-item fit applies to them.
+nonisolated enum DiskOnDemand {
+
+    /// True when a Download new Updates run would stop before its first download.
+    static func blocksDownloads(disk: DiskSpace?, stageFloorGB: Int) -> Bool {
+        disk?.isBelow(floorGB: stageFloorGB) ?? false
+    }
+
+    /// True when installing `label` now would only be skipped for space. `staged` says
+    /// whether its download is already on disk.
+    static func blocksUpdate(label: String, staged: Bool, disk: DiskSpace?, held: DiskHeldItems,
+                             stageFloorGB: Int, applyFloorGB: Int) -> Bool {
+        guard let disk else { return false }
+        if staged {
+            return held.stillHeldForApply(disk: disk).contains(label)
+        }
+        return disk.isBelow(floorGB: stageFloorGB)
+            || held.stillHeldForStage(disk: disk, applyFloorGB: applyFloorGB).contains(label)
+    }
+}

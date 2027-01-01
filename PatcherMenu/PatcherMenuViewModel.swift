@@ -348,6 +348,20 @@ final class PatcherMenuViewModel: ObservableObject {
         )
     }
 
+    /// True when low space would stop a Download new Updates run before its first download.
+    /// Read directly, not from `diskPause`, which gives way to a power pause.
+    var downloadsBlockedByDisk: Bool {
+        DiskOnDemand.blocksDownloads(disk: diskSpace, stageFloorGB: preferences.diskMinimumFreeGBStage)
+    }
+
+    /// True when installing `label` now would only be skipped for low space.
+    func updateBlockedByDisk(_ label: String) -> Bool {
+        DiskOnDemand.blocksUpdate(label: label, staged: stagedPatches.contains { $0.id == label },
+                                  disk: diskSpace, held: diskHeld,
+                                  stageFloorGB: preferences.diskMinimumFreeGBStage,
+                                  applyFloorGB: preferences.diskMinimumFreeGBApply)
+    }
+
     /// Display names of the apps a disk pause names, in its order.
     func displayNames(forLabels labels: [String]) -> [String] {
         labels.map { label in
