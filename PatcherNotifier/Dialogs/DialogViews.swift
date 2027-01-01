@@ -123,11 +123,13 @@ struct MarkdownText: View {
 struct DialogIconView: View {
     let spec: String?
     var overlay: String? = nil
+    /// The Installomator label `spec` belongs to, when known (see IconLoader.appIcon).
+    var label: String? = nil
     let size: CGFloat
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            SpecImage(spec: spec, fallbackSymbol: "app.dashed")
+            SpecImage(spec: spec, label: label, fallbackSymbol: "app.dashed")
                 .frame(width: size, height: size)
             if let overlay, !overlay.isEmpty {
                 SpecImage(spec: overlay, fallbackSymbol: nil)
@@ -143,6 +145,7 @@ struct DialogIconView: View {
 
 private struct SpecImage: View {
     let spec: String?
+    var label: String? = nil
     let fallbackSymbol: String?
     @State private var image: NSImage?
 
@@ -156,9 +159,9 @@ private struct SpecImage: View {
                 Color.clear
             }
         }
-        .task(id: spec) {
+        .task(id: [spec, label]) {
             guard let spec else { image = nil; return }
-            image = await IconLoader.shared.image(for: spec)
+            image = await IconLoader.shared.image(for: spec, label: label)
         }
     }
 }
@@ -356,7 +359,8 @@ struct ApplyListView: View {
 
     private var sidePanel: some View {
         VStack(alignment: .leading, spacing: 20) {
-            DialogIconView(spec: session.icon, overlay: session.overlayIcon, size: 128)
+            DialogIconView(spec: session.icon, overlay: session.overlayIcon,
+                           label: session.label(forIcon: session.icon), size: 128)
                 .padding(.top, 12)
             if let text = session.sidePanel?.text {
                 MarkdownText(text)
@@ -434,7 +438,7 @@ private struct ItemRow: View {
                     .toggleStyle(.checkbox)
                     .labelsHidden()
             }
-            DialogIconView(spec: item.icon, size: 40)
+            DialogIconView(spec: item.icon, label: item.id, size: 40)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title).font(.system(size: 14, weight: .medium)).lineLimit(1)
                 if let subtitle = item.subtitle {
@@ -568,7 +572,8 @@ struct CompactProgressView: View {
 
     private var content: some View {
         HStack(alignment: .top, spacing: 16) {
-            DialogIconView(spec: session.icon, overlay: session.overlayIcon, size: 80)
+            DialogIconView(spec: session.icon, overlay: session.overlayIcon,
+                           label: session.label(forIcon: session.icon), size: 80)
             VStack(alignment: .leading, spacing: 6) {
                 // Up to two lines, truncated rather than pushing the bar out of the window.
                 MarkdownText(session.message?.text ?? "")

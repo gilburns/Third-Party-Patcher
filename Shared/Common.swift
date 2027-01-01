@@ -9,24 +9,28 @@ import Foundation
 import SwiftUI
 
 
-/// Returns the local icon path for a given Installomator label.
-/// Checks the synced metadata Icons folder first; falls back to the system
-/// package icon when no label-specific icon exists on disk.
-func resolveLabelIcon(label: String) -> String {
-    // 1. Admin-managed icons (highest priority — intentional overrides).
+/// The label's icon on disk: the admin-managed icon (an intentional override) first,
+/// then the synced metadata repo's. nil when neither has one.
+func localLabelIconPath(label: String) -> String? {
     let managed = AppConstants.managedIconsFolderURL
         .appendingPathComponent("\(label).png")
     if FileManager.default.fileExists(atPath: managed.path) {
         return managed.path
     }
-    // 2. Locally synced metadata repo.
-    let iconURL = AppConstants.installomatorMetadataFolderURL
+    let synced = AppConstants.installomatorMetadataFolderURL
         .appendingPathComponent("Icons")
         .appendingPathComponent("\(label).png")
-    if FileManager.default.fileExists(atPath: iconURL.path) {
-        return iconURL.path
+    if FileManager.default.fileExists(atPath: synced.path) {
+        return synced.path
     }
-    return "/System/Library/CoreServices/Installer.app/Contents/Resources/package.icns"
+    return nil
+}
+
+/// Returns the local icon path for a given Installomator label, or the system
+/// package icon when no label-specific icon exists on disk.
+func resolveLabelIcon(label: String) -> String {
+    localLabelIconPath(label: label)
+        ?? "/System/Library/CoreServices/Installer.app/Contents/Resources/package.icns"
 }
 
 
@@ -121,16 +125,10 @@ enum GitHubRateLimit {
 }
 
 func resolveIconURL(for label: String) -> URL? {
-    let preferences = Preferences.init()
-    // 1. Admin-managed icons (highest priority — intentional overrides).
-    let managed = AppConstants.managedIconsFolderURL.appendingPathComponent("\(label).png")
-    if FileManager.default.fileExists(atPath: managed.path) { return managed }
-    // 2. Locally synced metadata repo (fast, works offline after first sync).
-    let synced = AppConstants.installomatorMetadataFolderURL
-        .appendingPathComponent("Icons")
-        .appendingPathComponent("\(label).png")
-    if FileManager.default.fileExists(atPath: synced.path) { return synced }
+    // 1–2. Admin-managed, then the locally synced metadata repo.
+    if let local = localLabelIconPath(label: label) { return URL(fileURLWithPath: local) }
     // 3. Remote fallback (used before first sync or for labels with no local icon).
+    let preferences = Preferences.init()
     let base = "https://raw.githubusercontent.com/"
         + "\(preferences.installomatorGitHubMetadataAccount)/"
         + "\(preferences.installomatorGitHubMetadataRepo)/"

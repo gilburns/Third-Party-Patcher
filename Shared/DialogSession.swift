@@ -262,6 +262,13 @@ struct DialogSession: Codable, Equatable {
 
     /// The row ids that offer a checkbox while choosing.
     var selectableIDs: Set<String> { Set(items.filter { $0.selected != nil }.map(\.id)) }
+
+    /// The label of the row showing `icon`, for window-level icons that show the current
+    /// item's app. nil when no row shows it.
+    func label(forIcon icon: String?) -> String? {
+        guard let icon else { return nil }
+        return items.first { $0.icon == icon }?.id
+    }
 }
 
 /// What the user picked in the apply window's choosing phase, sent with Install.

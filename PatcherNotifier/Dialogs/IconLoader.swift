@@ -5,7 +5,7 @@
 //  Turns a dialog icon spec into an image. Specs use swiftDialog's syntax so the
 //  DialogIcon / OverlayIcon values in deployed profiles keep working:
 //
-//    /path/to/App.app          the app's Finder icon
+//    /path/to/App.app          the app's Finder icon (see appIcon for the fallbacks)
 //    /path/to/image.png|icns   the image file
 //    https://…                 downloaded once and cached
 //    caution | info | stop | computer
@@ -15,6 +15,7 @@
 
 import AppKit
 import OSLog
+import UniformTypeIdentifiers
 
 final class IconLoader {
 
@@ -23,11 +24,14 @@ final class IconLoader {
     private var cache: [String: NSImage] = [:]
     private var inFlight: [String: Task<NSImage?, Never>] = [:]
 
-    /// The image for `spec`, or nil when it can't be resolved.
-    func image(for spec: String) async -> NSImage? {
+    /// The image for `spec`, or nil when it can't be resolved. `label` is the
+    /// Installomator label the icon belongs to, when known: its metadata icon stands in
+    /// for an app whose Finder icon comes back generic.
+    func image(for spec: String, label: String? = nil) async -> NSImage? {
         let spec = spec.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !spec.isEmpty else { return nil }
-        if let cached = cache[spec] { return cached }
+        let key = label.map { "\(spec)|\($0)" } ?? spec
+        if let cached = cache[key] { return cached }
 
         if let url = URL(string: spec), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" {
             if let task = inFlight[spec] { return await task.value }
@@ -47,12 +51,12 @@ final class IconLoader {
             return image
         }
 
-        let image = Self.localImage(for: spec)
-        if let image { cache[spec] = image }
+        let image = Self.localImage(for: spec, label: label)
+        if let image { cache[key] = image }
         return image
     }
 
-    private static func localImage(for spec: String) -> NSImage? {
+    private static func localImage(for spec: String, label: String?) -> NSImage? {
         if spec.lowercased().hasPrefix("sf=") { return symbolImage(spec) }
 
         let coreTypes = "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/"
@@ -69,9 +73,64 @@ final class IconLoader {
         let path = (spec as NSString).expandingTildeInPath
         guard FileManager.default.fileExists(atPath: path) else { return nil }
         if path.hasSuffix(".app") || path.hasSuffix(".app/") {
-            return NSWorkspace.shared.icon(forFile: path)
+            return appIcon(atPath: path, label: label)
         }
         return NSImage(contentsOfFile: path)
+    }
+
+    // MARK: App icons
+
+    /// The app's Finder icon. LaunchServices sometimes hands back the generic app icon
+    /// for an app that has its own (stale records for the same bundle ID are one cause),
+    /// so a generic result falls back to the label's metadata icon, then to the icon file
+    /// the app's Info.plist names, and only then stays generic.
+    static func appIcon(atPath path: String, label: String?) -> NSImage {
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        guard isGenericAppIcon(icon) else { return icon }
+
+        if let label, let png = localLabelIconPath(label: label), let image = NSImage(contentsOfFile: png) {
+            notifierLog.info("Generic icon for \(path, privacy: .public) — using the \(label, privacy: .public) metadata icon")
+            return image
+        }
+        if let image = bundleIconFile(atPath: path) {
+            notifierLog.info("Generic icon for \(path, privacy: .public) — using its CFBundleIconFile")
+            return image
+        }
+        return icon
+    }
+
+    /// The generic app icon drawn small, to compare other icons against.
+    private static let genericAppIconPixels = pixels(of: NSWorkspace.shared.icon(for: .applicationBundle))
+
+    /// True when `icon` draws exactly as the generic app icon does.
+    private static func isGenericAppIcon(_ icon: NSImage) -> Bool {
+        guard let generic = genericAppIconPixels else { return false }
+        return pixels(of: icon) == generic
+    }
+
+    /// `image` drawn into a 32×32 RGBA bitmap.
+    private static func pixels(of image: NSImage) -> Data? {
+        let side = 32
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side,
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.bitmapData.map { Data(bytes: $0, count: rep.bytesPerRow * side) }
+    }
+
+    /// The .icns the bundle's CFBundleIconFile names. nil for apps that only ship an
+    /// asset catalog icon (CFBundleIconName).
+    private static func bundleIconFile(atPath path: String) -> NSImage? {
+        guard let bundle = Bundle(path: path),
+              let name = bundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+              !name.isEmpty else { return nil }
+        let file = (name as NSString).pathExtension.isEmpty ? name + ".icns" : name
+        guard let url = bundle.resourceURL?.appendingPathComponent(file) else { return nil }
+        return NSImage(contentsOf: url)
     }
 
     /// Parses "SF=name,key=value,…". A bare value after `palette=` adds another palette colour.
