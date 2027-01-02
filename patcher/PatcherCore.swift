@@ -1431,7 +1431,12 @@ func processScriptData(_ jsonDict: [String: Any], forceInstall: Bool = false, by
             Logger.log("🔍 Checking for updates for: \(appWithExtension)...")
             let installs = getApplicationVersion(appWithExtension: appWithExtension, versionKey: versionKey, targetDir: targetDir,
                                                  expectedTeamID: isPkgInstallerType(type) ? nil : expectedTeamID)
-            installedVersion = installs?.first?.version
+            installedVersion = installs.flatMap {
+                oldestInstalledVersion($0, ignoreAppsInHomeFolder: Preferences().ignoreAppsInHomeFolder)
+            }
+            if let installs, installs.count > 1, let installedVersion {
+                Logger.log("🔢 \(installs.count) copies found — status from the oldest counted: \(installedVersion)")
+            }
             foundInstalls = installs
         }
 
@@ -1823,6 +1828,19 @@ func getApplicationVersion(appWithExtension: String, versionKey: String? = "CFBu
     }
 
     return found
+}
+
+/// The version that decides an app label's update status when several copies are installed:
+/// the oldest, so one stale copy is updated even when another is current (apply installs
+/// over every copy). With IgnoreAppsInHomeFolder on, copies under /Users/ don't count —
+/// apply won't touch them — unless every copy is there; those labels are skipped later.
+func oldestInstalledVersion(_ installs: [FoundInstall], ignoreAppsInHomeFolder: Bool) -> String? {
+    var counted = installs
+    if ignoreAppsInHomeFolder {
+        let outsideHome = installs.filter { !$0.path.hasPrefix("/Users/") }
+        if !outsideHome.isEmpty { counted = outsideHome }
+    }
+    return counted.map(\.version).min { $0.compare($1, options: .numeric) == .orderedAscending }
 }
 
 /// The Team ID a bundle (or other code) is signed with, or nil when it is unsigned or

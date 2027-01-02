@@ -1255,3 +1255,34 @@ struct DiscoveryTeamIDTests {
         #expect(bundleTeamID(path: "/nonexistent/Nothing.app") == nil)
     }
 }
+
+// MARK: - Installed version with several copies
+
+struct OldestInstalledVersionTests {
+
+    private let installs = [
+        FoundInstall(path: "/Applications/draw.io.app", version: "33.0.9", discoveryMethod: "path"),
+        FoundInstall(path: "/Users/someone/Desktop/draw.io.app", version: "33.0.6", discoveryMethod: "mdfind"),
+    ]
+
+    @Test func staleHomeCopyDecidesStatus() {
+        #expect(oldestInstalledVersion(installs, ignoreAppsInHomeFolder: false) == "33.0.6")
+    }
+
+    @Test func ignoredHomeCopyDoesNotCount() {
+        #expect(oldestInstalledVersion(installs, ignoreAppsInHomeFolder: true) == "33.0.9")
+    }
+
+    @Test func homeOnlyCopiesStillCountWhenIgnored() {
+        let homeOnly = [installs[1]]
+        #expect(oldestInstalledVersion(homeOnly, ignoreAppsInHomeFolder: true) == "33.0.6")
+    }
+
+    @Test func comparesNumerically() {
+        let copies = [
+            FoundInstall(path: "/Applications/A.app", version: "10.2", discoveryMethod: "path"),
+            FoundInstall(path: "/opt/A.app", version: "9.10", discoveryMethod: "mdfind"),
+        ]
+        #expect(oldestInstalledVersion(copies, ignoreAppsInHomeFolder: false) == "9.10")
+    }
+}
