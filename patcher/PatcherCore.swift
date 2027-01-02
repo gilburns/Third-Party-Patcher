@@ -3211,6 +3211,7 @@ private func findAndInstallApp(in directory: String, appName: String?, name: Str
         }
         if copyApp(from: sourceApp, to: target, label: label) {
             Logger.log("✅ Installed to: \(target)")
+            setHomeCopyOwnership(at: target, label: label)
             clearQuarantineIfPresent(at: target, label: label)
             copies.installed.append(target)
         } else {
@@ -3347,6 +3348,46 @@ private func copyApp(from sourceApp: String, to targetPath: String, label: Strin
     }
     LiveProgress.report(.copying(fraction: 1))
     return fileManager.fileExists(atPath: targetPath)
+}
+
+
+/// The home folder a path is in (`/Users/<name>`), or nil outside one. /Users/Shared is
+/// not a home folder.
+func homeFolder(containing path: String) -> String? {
+    let parts = (path as NSString).standardizingPath.split(separator: "/", omittingEmptySubsequences: true)
+    guard parts.count >= 3, parts[0] == "Users", parts[1] != "Shared" else { return nil }
+    return "/Users/\(parts[1])"
+}
+
+/// Gives a copy installed in a home folder to that folder's owner. ditto, running as root,
+/// keeps the owner recorded in the vendor's archive — often UID 501, whoever that is on
+/// this Mac — so without this the person can't update, move or delete their own copy.
+private func setHomeCopyOwnership(at path: String, label: String) {
+    guard let home = homeFolder(containing: path),
+          let attrs = try? FileManager.default.attributesOfItem(atPath: home),
+          let uid = (attrs[.ownerAccountID] as? NSNumber)?.uint32Value,
+          let gid = (attrs[.groupOwnerAccountID] as? NSNumber)?.uint32Value, uid != 0 else { return }
+    let owner = attrs[.ownerAccountName] as? String ?? "\(uid)"
+
+    let chown = Process()
+    chown.executableURL = URL(fileURLWithPath: "/usr/sbin/chown")
+    chown.arguments = ["-R", "\(uid):\(gid)", path]   // -R doesn't follow symlinks
+    chown.standardOutput = Pipe()
+    let errPipe = Pipe()
+    chown.standardError = errPipe
+    do {
+        try chown.run()
+        chown.waitUntilExit()
+    } catch {
+        Logger.log("❌ chown launch error for \(label): \(error)")
+        return
+    }
+    if chown.terminationStatus == 0 {
+        Logger.log("👤 Set owner of \(path) to \(owner)")
+    } else {
+        let msg = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        Logger.log("⚠️ Could not set owner of \(path) to \(owner): \(msg.trimmingCharacters(in: .whitespacesAndNewlines))")
+    }
 }
 
 

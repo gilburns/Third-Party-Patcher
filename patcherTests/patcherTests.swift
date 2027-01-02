@@ -1343,3 +1343,20 @@ struct ResolveInstallTargetsTests {
         #expect(resolve([current], newVersion: "33.0.9") == [current])
     }
 }
+
+// MARK: - Home folder of an install target
+
+struct HomeFolderTests {
+
+    @Test func pathsInAHomeFolder() {
+        #expect(homeFolder(containing: "/Users/someone/Desktop/draw.io.app") == "/Users/someone")
+        #expect(homeFolder(containing: "/Users/someone/Applications/Foo.app") == "/Users/someone")
+    }
+
+    @Test func pathsOutsideAHomeFolder() {
+        #expect(homeFolder(containing: "/Applications/Foo.app") == nil)
+        #expect(homeFolder(containing: "/Users/Shared/Foo.app") == nil)
+        #expect(homeFolder(containing: "/Users/someone") == nil)
+        #expect(homeFolder(containing: "/Volumes/Data/Users/someone/Foo.app") == nil)
+    }
+}
