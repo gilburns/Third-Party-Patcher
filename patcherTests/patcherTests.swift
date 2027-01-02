@@ -1360,3 +1360,28 @@ struct HomeFolderTests {
         #expect(homeFolder(containing: "/Volumes/Data/Users/someone/Foo.app") == nil)
     }
 }
+
+// MARK: - Owner of an installed copy
+
+struct InstalledCopyOwnerTests {
+
+    @Test func applicationsCopiesAreRootWheel() {
+        let owner = installedCopyOwner(for: "/Applications/Foo.app")
+        #expect(owner?.uid == 0 && owner?.gid == 0)
+        #expect(installedCopyOwner(for: "/Applications/Utilities/Foo.app")?.uid == 0)
+    }
+
+    @Test func homeCopiesBelongToTheHomeOwner() throws {
+        let home = NSHomeDirectory()
+        try #require(home.hasPrefix("/Users/"))
+        let attrs = try FileManager.default.attributesOfItem(atPath: home)
+        let owner = installedCopyOwner(for: "\(home)/Desktop/Foo.app")
+        #expect(owner?.uid == (attrs[.ownerAccountID] as? NSNumber)?.uint32Value)
+    }
+
+    @Test func otherLocationsAreLeftAlone() {
+        #expect(installedCopyOwner(for: "/Users/Shared/Foo.app") == nil)
+        #expect(installedCopyOwner(for: "/Volumes/Data/Foo.app") == nil)
+        #expect(installedCopyOwner(for: "/opt/Foo.app") == nil)
+    }
+}

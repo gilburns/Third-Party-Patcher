@@ -3211,7 +3211,7 @@ private func findAndInstallApp(in directory: String, appName: String?, name: Str
         }
         if copyApp(from: sourceApp, to: target, label: label) {
             Logger.log("✅ Installed to: \(target)")
-            setHomeCopyOwnership(at: target, label: label)
+            setInstalledCopyOwnership(at: target, label: label)
             clearQuarantineIfPresent(at: target, label: label)
             copies.installed.append(target)
         } else {
@@ -3359,15 +3359,24 @@ func homeFolder(containing path: String) -> String? {
     return "/Users/\(parts[1])"
 }
 
-/// Gives a copy installed in a home folder to that folder's owner. ditto, running as root,
-/// keeps the owner recorded in the vendor's archive — often UID 501, whoever that is on
-/// this Mac — so without this the person can't update, move or delete their own copy.
-private func setHomeCopyOwnership(at path: String, label: String) {
-    guard let home = homeFolder(containing: path),
+/// The owner an installed copy should have: root:wheel in /Applications, the home folder's
+/// owner and group in a home folder, nil (left as copied) anywhere else.
+func installedCopyOwner(for path: String) -> (uid: UInt32, gid: UInt32, name: String)? {
+    let standard = (path as NSString).standardizingPath
+    if standard.hasPrefix("/Applications/") { return (0, 0, "root:wheel") }
+    guard let home = homeFolder(containing: standard),
           let attrs = try? FileManager.default.attributesOfItem(atPath: home),
           let uid = (attrs[.ownerAccountID] as? NSNumber)?.uint32Value,
-          let gid = (attrs[.groupOwnerAccountID] as? NSNumber)?.uint32Value, uid != 0 else { return }
-    let owner = attrs[.ownerAccountName] as? String ?? "\(uid)"
+          let gid = (attrs[.groupOwnerAccountID] as? NSNumber)?.uint32Value, uid != 0 else { return nil }
+    return (uid, gid, attrs[.ownerAccountName] as? String ?? "\(uid)")
+}
+
+/// Sets the owner of a freshly installed copy (see installedCopyOwner). ditto, running as
+/// root, keeps the owner recorded in the vendor's archive — often UID 501, whoever that is
+/// on this Mac — so without this a home copy isn't its owner's and an /Applications copy
+/// belongs to an arbitrary user.
+private func setInstalledCopyOwnership(at path: String, label: String) {
+    guard let (uid, gid, owner) = installedCopyOwner(for: path) else { return }
 
     let chown = Process()
     chown.executableURL = URL(fileURLWithPath: "/usr/sbin/chown")
