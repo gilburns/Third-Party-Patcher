@@ -7,6 +7,7 @@
 
 import Foundation
 import ArgumentParser
+import Security
 import IOKit.pwr_mgt
 
 /// Set by the SIGTERM handler (main.swift) and checked between installations in the
@@ -680,6 +681,7 @@ private func lightScanDetectInstall(plist: [String: Any], label: String) -> Stri
     let name       = plist["name"]       as? String ?? ""
     let versionKey = plist["versionKey"] as? String
     let targetDir  = plist["targetDir"]  as? String
+    let type       = plist["type"]       as? String ?? ""
 
     if !packageID.isEmpty {
         return getPackageVersion(packageID: packageID)
@@ -687,7 +689,8 @@ private func lightScanDetectInstall(plist: [String: Any], label: String) -> Stri
     let appWithExtension = appName.isEmpty ? "\(name).app" : appName
     return getApplicationVersion(appWithExtension: appWithExtension,
                                   versionKey: versionKey,
-                                  targetDir: targetDir)?.first?.version
+                                  targetDir: targetDir,
+                                  expectedTeamID: isPkgInstallerType(type) ? nil : plist["expectedTeamID"] as? String)?.first?.version
 }
 
 // MARK: - Scan Single Label (used by EnsureTool and Light Scan)
@@ -1426,8 +1429,14 @@ func processScriptData(_ jsonDict: [String: Any], forceInstall: Bool = false, by
                 appWithExtension = name + ".app"
             }
             Logger.log("🔍 Checking for updates for: \(appWithExtension)...")
-            let installs = getApplicationVersion(appWithExtension: appWithExtension, versionKey: versionKey, targetDir: targetDir)
-            installedVersion = installs?.first?.version
+            let installs = getApplicationVersion(appWithExtension: appWithExtension, versionKey: versionKey, targetDir: targetDir,
+                                                 expectedTeamID: isPkgInstallerType(type) ? nil : expectedTeamID)
+            installedVersion = installs.flatMap {
+                oldestInstalledVersion($0, ignoreAppsInHomeFolder: Preferences().ignoreAppsInHomeFolder)
+            }
+            if let installs, installs.count > 1, let installedVersion {
+                Logger.log("🔢 \(installs.count) copies found — status from the oldest counted: \(installedVersion)")
+            }
             foundInstalls = installs
         }
 
@@ -1736,7 +1745,16 @@ func writeScannedPlist(label: String, jsonDict: [String: Any]) {
 }
 
 
-func getApplicationVersion(appWithExtension: String, versionKey: String? = "CFBundleShortVersionString", targetDir: String? = nil, logNotFound: Bool = true) -> [FoundInstall]? {
+/// Finds the installed copies of `appWithExtension`: the label's targetDir and the standard
+/// Applications folders first, then anything else Spotlight finds.
+///
+/// `expectedTeamID`, when given, is checked against copies found only by Spotlight: a
+/// same-named bundle elsewhere on disk that isn't signed by the label's team is another app
+/// (a dev build, a different vendor's app) and must not be reported or installed over. The
+/// standard locations are not checked — they are where the label installs anyway, and a
+/// vendor that changed Team ID would otherwise stop being patched. Pass nil for pkg types,
+/// whose Team ID is the package signer's, not necessarily the app's.
+func getApplicationVersion(appWithExtension: String, versionKey: String? = "CFBundleShortVersionString", targetDir: String? = nil, expectedTeamID: String? = nil, logNotFound: Bool = true) -> [FoundInstall]? {
     let fileManager = FileManager.default
     let keyToCheck = versionKey?.isEmpty == false ? versionKey! : "CFBundleShortVersionString"
     let ignoreExternalVolumes = Preferences().ignoreAppsOnExternalVolumes
@@ -1784,6 +1802,14 @@ func getApplicationVersion(appWithExtension: String, versionKey: String? = "CFBu
             continue
         }
 
+        if let expectedTeamID, !expectedTeamID.isEmpty {
+            let teamID = bundleTeamID(path: appPath)
+            guard teamID == expectedTeamID else {
+                Logger.log("🚫 \(appWithExtension) at \(appPath) is signed by \(teamID ?? "no Team ID"), not \(expectedTeamID) — skipping")
+                continue
+            }
+        }
+
         Logger.log("✅ Found \(appWithExtension) via mdfind at \(appPath)")
 
         let infoPlistPath = "\(appPath)/Contents/Info.plist"
@@ -1802,6 +1828,44 @@ func getApplicationVersion(appWithExtension: String, versionKey: String? = "CFBu
     }
 
     return found
+}
+
+/// The version that decides an app label's update status when several copies are installed:
+/// the oldest, so one stale copy is updated even when another is current (apply installs
+/// over every copy). With IgnoreAppsInHomeFolder on, copies under /Users/ don't count —
+/// apply won't touch them — unless every copy is there; those labels are skipped later.
+func oldestInstalledVersion(_ installs: [FoundInstall], ignoreAppsInHomeFolder: Bool) -> String? {
+    var counted = installs
+    if ignoreAppsInHomeFolder {
+        let outsideHome = installs.filter { !$0.path.hasPrefix("/Users/") }
+        if !outsideHome.isEmpty { counted = outsideHome }
+    }
+    return counted.map(\.version).min { $0.compare($1, options: .numeric) == .orderedAscending }
+}
+
+/// The Team ID a bundle (or other code) is signed with, or nil when it is unsigned or
+/// Apple-platform signed. Reads the signature only; it does not validate it.
+func bundleTeamID(path: String) -> String? {
+    var staticCode: SecStaticCode?
+    guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &staticCode) == errSecSuccess,
+          let staticCode else { return nil }
+    return staticCodeTeamID(staticCode)
+}
+
+/// The Team ID in a static code object's signing information, or nil when there is none.
+func staticCodeTeamID(_ staticCode: SecStaticCode) -> String? {
+    var signingInfo: CFDictionary?
+    guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation),
+                                        &signingInfo) == errSecSuccess,
+          let teamID = (signingInfo as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
+          !teamID.isEmpty else { return nil }
+    return teamID
+}
+
+/// Whether an Installomator type installs through a package, whose expectedTeamID is the
+/// package signer's rather than the app's.
+func isPkgInstallerType(_ type: String) -> Bool {
+    ["pkg", "pkgInZip", "pkgInDmg", "pkgInDmgInZip"].contains(type)
 }
 
 func runMdfind(appWithExtension: String, ignoreExternalVolumes: Bool = false) -> [String] {
@@ -1838,6 +1902,10 @@ private func isIgnoredScanPath(_ path: String) -> Bool {
     // Chromium-based browsers keep web-app shims in "<Browser> Apps.localized"
     // (Chrome Apps, Edge Apps, Brave Browser Apps, Vivaldi Apps, Chromium Apps, …).
     if path.range(of: #"/Applications/[^/]+ Apps\.localized/"#, options: .regularExpression) != nil { return true }
+    // Apps that keep a copy of themselves for their own updater (e.g. Spotify), and
+    // Xcode's derived data / archives.
+    if path.contains("/Library/Application Support/") { return true }
+    if path.contains("/Library/Developer/Xcode/") { return true }
     if path.contains("/Applications (Parallels)/") { return true }
     if path.contains("/Applications (Virtual Machines)/") { return true }
     if path.contains("/Library/CloudStorage/") { return true }
@@ -2303,7 +2371,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
             // still exists. If all paths are gone the app was removed by the user — skip
             // and discard the staged file so it is not applied on future runs either.
             // Pkg-based types are exempt: their installers run regardless of app presence.
-            let isPkgBased = ["pkg", "pkgInZip", "pkgInDmg", "pkgInDmgInZip"].contains(type)
+            let isPkgBased = isPkgInstallerType(type)
             if !isPkgBased, !foundInstalls.isEmpty {
                 let anyPathExists = foundInstalls.contains { install in
                     guard let path = install["path"] as? String else { return false }
@@ -2354,7 +2422,11 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                     name: name,
                     label: label,
                     ignoreAppsInHomeFolder: ignoreAppsInHomeFolder,
-                    effectiveConvert: effectiveConvert
+                    effectiveConvert: effectiveConvert,
+                    // A rollback installs its older version over every copy; with no known
+                    // version there's nothing to compare against.
+                    skipCopiesAt: rollbackMode || appNewVersion.isEmpty ? nil : appNewVersion,
+                    versionKey: plist["versionKey"] as? String
                 )
                 guard !targets.isEmpty else {
                     Logger.log("⏭️ \(label) — no install targets after applying preferences")
@@ -2682,6 +2754,7 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                     }
                     let versionKey = plist["versionKey"] as? String
                     if let freshInstalls = getApplicationVersion(appWithExtension: appWithExtension, versionKey: versionKey,
+                                                                 expectedTeamID: isPkgBased ? nil : plist["expectedTeamID"] as? String,
                                                                  logNotFound: !isPkgBased),
                        !freshInstalls.isEmpty {
                         let installDicts = freshInstalls.map {
@@ -2936,13 +3009,15 @@ func isProcessRunning(_ processName: String) -> Bool {
 
 /// Resolves the set of install target paths for an app-based label, applying home-folder preferences.
 /// Returns the paths to install to and any /Users/ paths to delete first (for the convert case).
-private func resolveInstallTargets(
+func resolveInstallTargets(
     foundInstalls: [[String: Any]],
     appName: String?,
     name: String?,
     label: String,
     ignoreAppsInHomeFolder: Bool,
-    effectiveConvert: Bool
+    effectiveConvert: Bool,
+    skipCopiesAt newVersion: String? = nil,
+    versionKey: String? = nil
 ) -> (targets: [String], toDelete: [String]) {
     // No prior installs recorded — default to /Applications/<appBundleName>
     if foundInstalls.isEmpty {
@@ -2973,14 +3048,32 @@ private func resolveInstallTargets(
                 if targetSet.insert(dest).inserted {
                     Logger.log("🔄 Will convert: \(path) → \(dest)")
                 }
-            } else {
+            } else if !isCopyCurrent(path) {
                 targetSet.insert(path)
             }
-        } else {
+        } else if !isCopyCurrent(path) {
             targetSet.insert(path)
         }
     }
+    // Every copy already current (e.g. updated since the scan): install as before rather
+    // than report nothing to do for an item the scan found out of date.
+    if targetSet.isEmpty && toDelete.isEmpty {
+        return resolveInstallTargets(foundInstalls: foundInstalls, appName: appName, name: name, label: label,
+                                     ignoreAppsInHomeFolder: ignoreAppsInHomeFolder,
+                                     effectiveConvert: effectiveConvert)
+    }
     return (targets: Array(targetSet).sorted(), toDelete: toDelete)
+
+    /// A copy at or past the version being installed is left alone, so a stale copy
+    /// elsewhere doesn't mean replacing one that is already current. Reads the version on
+    /// disk now; the scan's record can be hours old.
+    func isCopyCurrent(_ path: String) -> Bool {
+        guard let newVersion,
+              let version = installedBundleVersion(atPath: path, versionKey: versionKey),
+              version.compare(newVersion, options: .numeric) != .orderedAscending else { return false }
+        Logger.log("⏭️ \(path) is already at \(version) — leaving it as is")
+        return true
+    }
 }
 
 
@@ -3118,6 +3211,7 @@ private func findAndInstallApp(in directory: String, appName: String?, name: Str
         }
         if copyApp(from: sourceApp, to: target, label: label) {
             Logger.log("✅ Installed to: \(target)")
+            setInstalledCopyOwnership(at: target, label: label)
             clearQuarantineIfPresent(at: target, label: label)
             copies.installed.append(target)
         } else {
@@ -3254,6 +3348,55 @@ private func copyApp(from sourceApp: String, to targetPath: String, label: Strin
     }
     LiveProgress.report(.copying(fraction: 1))
     return fileManager.fileExists(atPath: targetPath)
+}
+
+
+/// The home folder a path is in (`/Users/<name>`), or nil outside one. /Users/Shared is
+/// not a home folder.
+func homeFolder(containing path: String) -> String? {
+    let parts = (path as NSString).standardizingPath.split(separator: "/", omittingEmptySubsequences: true)
+    guard parts.count >= 3, parts[0] == "Users", parts[1] != "Shared" else { return nil }
+    return "/Users/\(parts[1])"
+}
+
+/// The owner an installed copy should have: root:wheel in /Applications, the home folder's
+/// owner and group in a home folder, nil (left as copied) anywhere else.
+func installedCopyOwner(for path: String) -> (uid: UInt32, gid: UInt32, name: String)? {
+    let standard = (path as NSString).standardizingPath
+    if standard.hasPrefix("/Applications/") { return (0, 0, "root:wheel") }
+    guard let home = homeFolder(containing: standard),
+          let attrs = try? FileManager.default.attributesOfItem(atPath: home),
+          let uid = (attrs[.ownerAccountID] as? NSNumber)?.uint32Value,
+          let gid = (attrs[.groupOwnerAccountID] as? NSNumber)?.uint32Value, uid != 0 else { return nil }
+    return (uid, gid, attrs[.ownerAccountName] as? String ?? "\(uid)")
+}
+
+/// Sets the owner of a freshly installed copy (see installedCopyOwner). ditto, running as
+/// root, keeps the owner recorded in the vendor's archive — often UID 501, whoever that is
+/// on this Mac — so without this a home copy isn't its owner's and an /Applications copy
+/// belongs to an arbitrary user.
+private func setInstalledCopyOwnership(at path: String, label: String) {
+    guard let (uid, gid, owner) = installedCopyOwner(for: path) else { return }
+
+    let chown = Process()
+    chown.executableURL = URL(fileURLWithPath: "/usr/sbin/chown")
+    chown.arguments = ["-R", "\(uid):\(gid)", path]   // -R doesn't follow symlinks
+    chown.standardOutput = Pipe()
+    let errPipe = Pipe()
+    chown.standardError = errPipe
+    do {
+        try chown.run()
+        chown.waitUntilExit()
+    } catch {
+        Logger.log("❌ chown launch error for \(label): \(error)")
+        return
+    }
+    if chown.terminationStatus == 0 {
+        Logger.log("👤 Set owner of \(path) to \(owner)")
+    } else {
+        let msg = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        Logger.log("⚠️ Could not set owner of \(path) to \(owner): \(msg.trimmingCharacters(in: .whitespacesAndNewlines))")
+    }
 }
 
 
@@ -5281,6 +5424,15 @@ private func extractTeamID(fromPkg pkgPath: String) -> String? {
         Logger.log("❌ Signature inspection failed for pkg at \(pkgPath): \(error)")
         return nil
     }
+}
+
+/// The version in an installed bundle's Info.plist, or nil when it can't be read. Quiet,
+/// unlike readAppBundleVersion: a nil here just means the copy is installed over.
+private func installedBundleVersion(atPath appPath: String, versionKey: String?) -> String? {
+    let key = (versionKey?.isEmpty == false) ? versionKey! : "CFBundleShortVersionString"
+    guard let version = NSDictionary(contentsOfFile: "\(appPath)/Contents/Info.plist")?[key] as? String,
+          !version.isEmpty else { return nil }
+    return version
 }
 
 /// Reads the version string from an .app bundle's Info.plist.

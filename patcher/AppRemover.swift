@@ -812,11 +812,7 @@ func verifyBundle(path: String, expectedTeamID: String) -> (reason: RemovalReaso
     guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &staticCode) == errSecSuccess,
           let staticCode else { return (.unsigned, nil) }
 
-    var signingInfo: CFDictionary?
-    let infoStatus = SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation),
-                                                   &signingInfo)
-    let teamID = (signingInfo as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
-    guard infoStatus == errSecSuccess, let teamID, !teamID.isEmpty else { return (.unsigned, nil) }
+    guard let teamID = staticCodeTeamID(staticCode) else { return (.unsigned, nil) }
     guard teamID == expectedTeamID else { return (.teamIDMismatch, teamID) }
 
     // The signature must hold for the code itself. Resource validation is skipped: it's

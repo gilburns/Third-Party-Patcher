@@ -1232,3 +1232,156 @@ struct PackageInstallsSelfTests {
         }
     }
 }
+
+// MARK: - Install discovery Team ID check
+
+struct DiscoveryTeamIDTests {
+
+    @Test func pkgTypesAreRecognized() {
+        for type in ["pkg", "pkgInZip", "pkgInDmg", "pkgInDmgInZip"] {
+            #expect(isPkgInstallerType(type))
+        }
+        for type in ["dmg", "zip", "tbz", "appInDmgInZip", ""] {
+            #expect(!isPkgInstallerType(type))
+        }
+    }
+
+    @Test func appleSignedAppHasNoTeamID() {
+        // Apple's own apps are platform signed, without a Team ID, so they match no label.
+        #expect(bundleTeamID(path: "/System/Applications/Calculator.app") == nil)
+    }
+
+    @Test func missingBundleHasNoTeamID() {
+        #expect(bundleTeamID(path: "/nonexistent/Nothing.app") == nil)
+    }
+}
+
+// MARK: - Installed version with several copies
+
+struct OldestInstalledVersionTests {
+
+    private let installs = [
+        FoundInstall(path: "/Applications/draw.io.app", version: "33.0.9", discoveryMethod: "path"),
+        FoundInstall(path: "/Users/someone/Desktop/draw.io.app", version: "33.0.6", discoveryMethod: "mdfind"),
+    ]
+
+    @Test func staleHomeCopyDecidesStatus() {
+        #expect(oldestInstalledVersion(installs, ignoreAppsInHomeFolder: false) == "33.0.6")
+    }
+
+    @Test func ignoredHomeCopyDoesNotCount() {
+        #expect(oldestInstalledVersion(installs, ignoreAppsInHomeFolder: true) == "33.0.9")
+    }
+
+    @Test func homeOnlyCopiesStillCountWhenIgnored() {
+        let homeOnly = [installs[1]]
+        #expect(oldestInstalledVersion(homeOnly, ignoreAppsInHomeFolder: true) == "33.0.6")
+    }
+
+    @Test func comparesNumerically() {
+        let copies = [
+            FoundInstall(path: "/Applications/A.app", version: "10.2", discoveryMethod: "path"),
+            FoundInstall(path: "/opt/A.app", version: "9.10", discoveryMethod: "mdfind"),
+        ]
+        #expect(oldestInstalledVersion(copies, ignoreAppsInHomeFolder: false) == "9.10")
+    }
+}
+
+// MARK: - Install targets skip current copies
+
+struct ResolveInstallTargetsTests {
+
+    /// Makes `<dir>/<name>.app` with an Info.plist at `version`.
+    private func makeBundle(in dir: URL, name: String, version: String) throws -> String {
+        let contents = dir.appendingPathComponent("\(name).app/Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info: NSDictionary = ["CFBundleShortVersionString": version]
+        try info.write(to: contents.appendingPathComponent("Info.plist"))
+        return dir.appendingPathComponent("\(name).app").path
+    }
+
+    private func tempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tpp-targets-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func resolve(_ paths: [String], newVersion: String?) -> [String] {
+        resolveInstallTargets(foundInstalls: paths.map { ["path": $0] }, appName: nil, name: "Foo",
+                              label: "foo", ignoreAppsInHomeFolder: false, effectiveConvert: false,
+                              skipCopiesAt: newVersion).targets
+    }
+
+    @Test func currentCopyIsLeftAlone() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let current = try makeBundle(in: dir.appendingPathComponent("a"), name: "Foo", version: "33.0.9")
+        let stale = try makeBundle(in: dir.appendingPathComponent("b"), name: "Foo", version: "33.0.6")
+        #expect(resolve([current, stale], newVersion: "33.0.9") == [stale])
+    }
+
+    @Test func newerCopyIsNotDowngraded() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let newer = try makeBundle(in: dir.appendingPathComponent("a"), name: "Foo", version: "34.0")
+        let stale = try makeBundle(in: dir.appendingPathComponent("b"), name: "Foo", version: "33.0.6")
+        #expect(resolve([newer, stale], newVersion: "33.0.9") == [stale])
+    }
+
+    @Test func noVersionInstallsEveryCopy() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let current = try makeBundle(in: dir.appendingPathComponent("a"), name: "Foo", version: "33.0.9")
+        let stale = try makeBundle(in: dir.appendingPathComponent("b"), name: "Foo", version: "33.0.6")
+        #expect(resolve([current, stale], newVersion: nil) == [current, stale].sorted())
+    }
+
+    @Test func allCurrentFallsBackToEveryCopy() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let current = try makeBundle(in: dir.appendingPathComponent("a"), name: "Foo", version: "33.0.9")
+        #expect(resolve([current], newVersion: "33.0.9") == [current])
+    }
+}
+
+// MARK: - Home folder of an install target
+
+struct HomeFolderTests {
+
+    @Test func pathsInAHomeFolder() {
+        #expect(homeFolder(containing: "/Users/someone/Desktop/draw.io.app") == "/Users/someone")
+        #expect(homeFolder(containing: "/Users/someone/Applications/Foo.app") == "/Users/someone")
+    }
+
+    @Test func pathsOutsideAHomeFolder() {
+        #expect(homeFolder(containing: "/Applications/Foo.app") == nil)
+        #expect(homeFolder(containing: "/Users/Shared/Foo.app") == nil)
+        #expect(homeFolder(containing: "/Users/someone") == nil)
+        #expect(homeFolder(containing: "/Volumes/Data/Users/someone/Foo.app") == nil)
+    }
+}
+
+// MARK: - Owner of an installed copy
+
+struct InstalledCopyOwnerTests {
+
+    @Test func applicationsCopiesAreRootWheel() {
+        let owner = installedCopyOwner(for: "/Applications/Foo.app")
+        #expect(owner?.uid == 0 && owner?.gid == 0)
+        #expect(installedCopyOwner(for: "/Applications/Utilities/Foo.app")?.uid == 0)
+    }
+
+    @Test func homeCopiesBelongToTheHomeOwner() throws {
+        let home = NSHomeDirectory()
+        try #require(home.hasPrefix("/Users/"))
+        let attrs = try FileManager.default.attributesOfItem(atPath: home)
+        let owner = installedCopyOwner(for: "\(home)/Desktop/Foo.app")
+        #expect(owner?.uid == (attrs[.ownerAccountID] as? NSNumber)?.uint32Value)
+    }
+
+    @Test func otherLocationsAreLeftAlone() {
+        #expect(installedCopyOwner(for: "/Users/Shared/Foo.app") == nil)
+        #expect(installedCopyOwner(for: "/Volumes/Data/Foo.app") == nil)
+        #expect(installedCopyOwner(for: "/opt/Foo.app") == nil)
+    }
+}
