@@ -1902,6 +1902,10 @@ private func isIgnoredScanPath(_ path: String) -> Bool {
     // Chromium-based browsers keep web-app shims in "<Browser> Apps.localized"
     // (Chrome Apps, Edge Apps, Brave Browser Apps, Vivaldi Apps, Chromium Apps, …).
     if path.range(of: #"/Applications/[^/]+ Apps\.localized/"#, options: .regularExpression) != nil { return true }
+    // Apps that keep a copy of themselves for their own updater (e.g. Spotify), and
+    // Xcode's derived data / archives.
+    if path.contains("/Library/Application Support/") { return true }
+    if path.contains("/Library/Developer/Xcode/") { return true }
     if path.contains("/Applications (Parallels)/") { return true }
     if path.contains("/Applications (Virtual Machines)/") { return true }
     if path.contains("/Library/CloudStorage/") { return true }
@@ -2418,7 +2422,11 @@ func applyUpdates(labelFilter: String? = nil, suppressDialog: Bool = false, days
                     name: name,
                     label: label,
                     ignoreAppsInHomeFolder: ignoreAppsInHomeFolder,
-                    effectiveConvert: effectiveConvert
+                    effectiveConvert: effectiveConvert,
+                    // A rollback installs its older version over every copy; with no known
+                    // version there's nothing to compare against.
+                    skipCopiesAt: rollbackMode || appNewVersion.isEmpty ? nil : appNewVersion,
+                    versionKey: plist["versionKey"] as? String
                 )
                 guard !targets.isEmpty else {
                     Logger.log("⏭️ \(label) — no install targets after applying preferences")
@@ -3001,13 +3009,15 @@ func isProcessRunning(_ processName: String) -> Bool {
 
 /// Resolves the set of install target paths for an app-based label, applying home-folder preferences.
 /// Returns the paths to install to and any /Users/ paths to delete first (for the convert case).
-private func resolveInstallTargets(
+func resolveInstallTargets(
     foundInstalls: [[String: Any]],
     appName: String?,
     name: String?,
     label: String,
     ignoreAppsInHomeFolder: Bool,
-    effectiveConvert: Bool
+    effectiveConvert: Bool,
+    skipCopiesAt newVersion: String? = nil,
+    versionKey: String? = nil
 ) -> (targets: [String], toDelete: [String]) {
     // No prior installs recorded — default to /Applications/<appBundleName>
     if foundInstalls.isEmpty {
@@ -3038,14 +3048,32 @@ private func resolveInstallTargets(
                 if targetSet.insert(dest).inserted {
                     Logger.log("🔄 Will convert: \(path) → \(dest)")
                 }
-            } else {
+            } else if !isCopyCurrent(path) {
                 targetSet.insert(path)
             }
-        } else {
+        } else if !isCopyCurrent(path) {
             targetSet.insert(path)
         }
     }
+    // Every copy already current (e.g. updated since the scan): install as before rather
+    // than report nothing to do for an item the scan found out of date.
+    if targetSet.isEmpty && toDelete.isEmpty {
+        return resolveInstallTargets(foundInstalls: foundInstalls, appName: appName, name: name, label: label,
+                                     ignoreAppsInHomeFolder: ignoreAppsInHomeFolder,
+                                     effectiveConvert: effectiveConvert)
+    }
     return (targets: Array(targetSet).sorted(), toDelete: toDelete)
+
+    /// A copy at or past the version being installed is left alone, so a stale copy
+    /// elsewhere doesn't mean replacing one that is already current. Reads the version on
+    /// disk now; the scan's record can be hours old.
+    func isCopyCurrent(_ path: String) -> Bool {
+        guard let newVersion,
+              let version = installedBundleVersion(atPath: path, versionKey: versionKey),
+              version.compare(newVersion, options: .numeric) != .orderedAscending else { return false }
+        Logger.log("⏭️ \(path) is already at \(version) — leaving it as is")
+        return true
+    }
 }
 
 
@@ -5346,6 +5374,15 @@ private func extractTeamID(fromPkg pkgPath: String) -> String? {
         Logger.log("❌ Signature inspection failed for pkg at \(pkgPath): \(error)")
         return nil
     }
+}
+
+/// The version in an installed bundle's Info.plist, or nil when it can't be read. Quiet,
+/// unlike readAppBundleVersion: a nil here just means the copy is installed over.
+private func installedBundleVersion(atPath appPath: String, versionKey: String?) -> String? {
+    let key = (versionKey?.isEmpty == false) ? versionKey! : "CFBundleShortVersionString"
+    guard let version = NSDictionary(contentsOfFile: "\(appPath)/Contents/Info.plist")?[key] as? String,
+          !version.isEmpty else { return nil }
+    return version
 }
 
 /// Reads the version string from an .app bundle's Info.plist.

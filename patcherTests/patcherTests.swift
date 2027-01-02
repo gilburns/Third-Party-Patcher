@@ -1286,3 +1286,60 @@ struct OldestInstalledVersionTests {
         #expect(oldestInstalledVersion(copies, ignoreAppsInHomeFolder: false) == "9.10")
     }
 }
+
+// MARK: - Install targets skip current copies
+
+struct ResolveInstallTargetsTests {
+
+    /// Makes `<dir>/<name>.app` with an Info.plist at `version`.
+    private func makeBundle(in dir: URL, name: String, version: String) throws -> String {
+        let contents = dir.appendingPathComponent("\(name).app/Contents")
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        let info: NSDictionary = ["CFBundleShortVersionString": version]
+        try info.write(to: contents.appendingPathComponent("Info.plist"))
+        return dir.appendingPathComponent("\(name).app").path
+    }
+
+    private func tempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tpp-targets-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func resolve(_ paths: [String], newVersion: String?) -> [String] {
+        resolveInstallTargets(foundInstalls: paths.map { ["path": $0] }, appName: nil, name: "Foo",
+                              label: "foo", ignoreAppsInHomeFolder: false, effectiveConvert: false,
+                              skipCopiesAt: newVersion).targets
+    }
+
+    @Test func currentCopyIsLeftAlone() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let current = try makeBundle(in: dir.appendingPathComponent("a"), name: "Foo", version: "33.0.9")
+        let stale = try makeBundle(in: dir.appendingPathComponent("b"), name: "Foo", version: "33.0.6")
+        #expect(resolve([current, stale], newVersion: "33.0.9") == [stale])
+    }
+
+    @Test func newerCopyIsNotDowngraded() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let newer = try makeBundle(in: dir.appendingPathComponent("a"), name: "Foo", version: "34.0")
+        let stale = try makeBundle(in: dir.appendingPathComponent("b"), name: "Foo", version: "33.0.6")
+        #expect(resolve([newer, stale], newVersion: "33.0.9") == [stale])
+    }
+
+    @Test func noVersionInstallsEveryCopy() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let current = try makeBundle(in: dir.appendingPathComponent("a"), name: "Foo", version: "33.0.9")
+        let stale = try makeBundle(in: dir.appendingPathComponent("b"), name: "Foo", version: "33.0.6")
+        #expect(resolve([current, stale], newVersion: nil) == [current, stale].sorted())
+    }
+
+    @Test func allCurrentFallsBackToEveryCopy() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let current = try makeBundle(in: dir.appendingPathComponent("a"), name: "Foo", version: "33.0.9")
+        #expect(resolve([current], newVersion: "33.0.9") == [current])
+    }
+}
